@@ -7,6 +7,7 @@ import Pendaftaran from "../models/pendaftaran";
 import User from "../models/User";
 import Logbook from "../models/Logbook";
 import {
+  getAbsensiEffectiveDate,
   getHMinus3CutoffIso,
   getFullInternshipWorkdaysUntilHMinus3,
 } from "../utils/absensiScoring";
@@ -471,6 +472,7 @@ export const getAbsensiSummary = async (req: any, res: Response) => {
     );
 
     const { holidayDates, overrideWorkdays } = await getHolidayConfigSets();
+    const effectiveDate = getAbsensiEffectiveDate();
 
     const { startIso: magangStartIso, cutoffEndIso: hMinus3Iso } =
       getHMinus3CutoffIso(
@@ -499,6 +501,9 @@ export const getAbsensiSummary = async (req: any, res: Response) => {
       if (magangStartIso && r.date < magangStartIso) continue;
       if (hMinus3Iso && r.date > hMinus3Iso) continue;
       if (expectedDates.size > 0 && !expectedDates.has(r.date)) continue;
+      if (effectiveDate && expectedDates.size > 0 && r.date < effectiveDate) {
+        continue;
+      }
 
       attendedDates.add(r.date);
       if (r.attendanceMode === "izin") {
@@ -530,17 +535,28 @@ export const getAbsensiSummary = async (req: any, res: Response) => {
     }
 
     let missedDays = 0;
+    let preFeatureDays = 0;
     for (const d of expectedDates) {
+      if (effectiveDate && d < effectiveDate) {
+        preFeatureDays++;
+        sumDaily += 100;
+        sumIn += 100;
+        countIn++;
+        sumOut += 100;
+        countOut++;
+        continue;
+      }
       if (!attendedDates.has(d)) {
         missedDays++;
       }
     }
 
-    const totalDays = attendedDates.size;
+    const totalDays = attendedDates.size + preFeatureDays;
     const effectiveTotalDays = totalDays + missedDays;
 
     return res.json({
       totalDays,
+      preFeatureDays,
       missedDays,
       effectiveTotalDays,
       averageScore:
@@ -1216,6 +1232,7 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
       areaFilter === "" || areaFilter === "all" || areaFilter === "missed";
 
     if (shouldIncludeMissed) {
+      const effectiveDate = getAbsensiEffectiveDate();
       const nowWib = getNowWIB();
       const todayIso = toIsoDate(nowWib);
       const defaultCutoffEndIso = isPastAttendanceCutoffWib(nowWib)
@@ -1265,6 +1282,8 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
         );
 
         for (const d of expectedDates) {
+          // Jangan tampilkan hari kerja sebelum fitur absensi baru berlaku sebagai tidak_absen (0%)
+          if (effectiveDate && d < effectiveDate) continue;
           const hasByUid =
             ps.userId && recordedByUserKey.has(`uid:${ps.userId}__${d}`);
           const hasByEmail = recordedByUserKey.has(`email:${ps.email}__${d}`);
@@ -1355,6 +1374,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
       getHolidayConfigSets(),
     ]);
     const { holidayDates, overrideWorkdays } = holidayConfig;
+    const effectiveDate = getAbsensiEffectiveDate();
 
     const nowWib = getNowWIB();
     const todayIso = toIsoDate(nowWib);
@@ -1478,6 +1498,15 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
         if (psExpectedWorkdays.size > 0 && !psExpectedWorkdays.has(rec.date)) {
           continue;
         }
+        // Hari kerja sebelum ABSENSI_EFFECTIVE_DATE dihitung otomatis sebagai pra-fitur 100%
+        if (
+          effectiveDate &&
+          acc.statusMagang !== "Tidak Magang" &&
+          psStartIso &&
+          rec.date < effectiveDate
+        ) {
+          continue;
+        }
         acc.attendedDates.add(rec.date);
       }
       acc.totalHari += 1;
@@ -1531,6 +1560,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
     const result = Array.from(map.values())
       .map((acc) => {
         let tidakAbsen = 0;
+        let praFiturCount = 0;
         const missedDates: string[] = [];
         if (acc.statusMagang !== "Tidak Magang") {
           const { startIso: rawStartIso, cutoffEndIso: hMinus3Iso } =
@@ -1566,6 +1596,10 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
             overrideWorkdays,
           );
           for (const d of expectedDates) {
+            if (effectiveDate && d < effectiveDate) {
+              praFiturCount += 1;
+              continue;
+            }
             if (!acc.attendedDates.has(d)) {
               tidakAbsen += 1;
               missedDates.push(d);
@@ -1574,9 +1608,13 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           missedDates.sort((a, b) => b.localeCompare(a));
         }
 
-        const totalHariKerja = acc.totalHari + tidakAbsen;
-        const effectiveInCount = acc.countIn + tidakAbsen;
-        const effectiveOutCount = acc.countOut + tidakAbsen;
+        const totalHari = acc.totalHari + praFiturCount;
+        const totalHariKerja = totalHari + tidakAbsen;
+        const sumInScore = acc.sumInScore + praFiturCount * 100;
+        const sumOutScore = acc.sumOutScore + praFiturCount * 100;
+        const sumDailyScore = acc.sumDailyScore + praFiturCount * 100;
+        const effectiveInCount = acc.countIn + praFiturCount + tidakAbsen;
+        const effectiveOutCount = acc.countOut + praFiturCount + tidakAbsen;
 
         return {
           email: acc.email,
@@ -1585,7 +1623,8 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           institusi: acc.institusi,
           mentorName: acc.mentorName,
           statusMagang: acc.statusMagang,
-          totalHari: acc.totalHari,
+          totalHari,
+          praFiturCount,
           wfhCount: acc.wfhCount,
           izinCount: acc.izinCount,
           tidakAbsen,
@@ -1597,15 +1636,15 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           luarAreaBpom: acc.luarAreaBpom,
           avgCheckInScore:
             effectiveInCount > 0
-              ? Math.round(acc.sumInScore / effectiveInCount)
+              ? Math.round(sumInScore / effectiveInCount)
               : 0,
           avgCheckOutScore:
             effectiveOutCount > 0
-              ? Math.round(acc.sumOutScore / effectiveOutCount)
+              ? Math.round(sumOutScore / effectiveOutCount)
               : 0,
           avgDailyScore:
             totalHariKerja > 0
-              ? Math.round(acc.sumDailyScore / totalHariKerja)
+              ? Math.round(sumDailyScore / totalHariKerja)
               : 0,
         };
       })

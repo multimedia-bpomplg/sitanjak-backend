@@ -15,6 +15,8 @@ import EvaluasiMagang from "../models/EvaluasiMagang";
 import { resolveKategoriMagang } from "../utils/pesertaKategori";
 import { getHolidayConfigSets } from "../services/holidayService";
 import {
+  getAbsensiEffectiveDate,
+  getHMinus3CutoffIso,
   getMissedCutoffDateWib,
   getPenilaianAkhirSchedule,
   getWorkdaysInRange,
@@ -476,8 +478,7 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
     const absensiByKey = new Map<
       string,
       {
-        totalHari: number;
-        sumScore: number;
+        recordsByDate: Map<string, number>;
         todayStatus: "masuk" | "wfh" | "izin" | "belum";
         todayCheckInTimeWIB: string | null;
         todayCheckOutTimeWIB: string | null;
@@ -486,14 +487,20 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
     const updateAbsensiAcc = (key: string, rec: any) => {
       if (!key) return;
       const cur = absensiByKey.get(key) || {
-        totalHari: 0,
-        sumScore: 0,
+        recordsByDate: new Map<string, number>(),
         todayStatus: "belum" as const,
         todayCheckInTimeWIB: null,
         todayCheckOutTimeWIB: null,
       };
-      cur.totalHari += 1;
-      cur.sumScore += typeof rec.dailyScore === "number" ? rec.dailyScore : 0;
+      if (rec.date) {
+        const score =
+          rec.attendanceMode === "izin"
+            ? 100
+            : typeof rec.dailyScore === "number"
+              ? rec.dailyScore
+              : 0;
+        cur.recordsByDate.set(String(rec.date).trim(), score);
+      }
       if (rec.date === todayIso) {
         cur.todayStatus =
           rec.attendanceMode === "izin"
@@ -510,6 +517,7 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
       if (rec.user) updateAbsensiAcc(rec.user.toString(), rec);
       if (rec.email) updateAbsensiAcc(rec.email.toLowerCase(), rec);
     });
+    const absensiEffectiveDate = getAbsensiEffectiveDate();
 
     const penilaianMap = new Map<string, any>();
     penilaianAkhirList.forEach((pen: any) => {
@@ -586,12 +594,56 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
         (resolvedUserId && absensiByKey.get(resolvedUserId)) ||
         (emailLower && absensiByKey.get(emailLower)) ||
         null;
+      const { cutoffEndIso: hMinus3Iso } = getHMinus3CutoffIso(
+        p.tanggalMulaiMagang,
+        p.tanggalSelesaiMagang,
+      );
+      const absCapEndIso =
+        hMinus3Iso && hMinus3Iso < logbookCutoffIso
+          ? hMinus3Iso
+          : logbookCutoffIso;
+      const absWorkdays =
+        p.statusMagang !== "Tidak Magang" && startIso && absCapEndIso >= startIso
+          ? getWorkdaysInRange(
+              startIso,
+              absCapEndIso,
+              holidayDates,
+              overrideWorkdays,
+            )
+          : [];
+      let absTotalHari = 0;
+      let absMissedDays = 0;
+      let absSumScore = 0;
+      const countedAbsDates = new Set<string>();
+      for (const d of absWorkdays) {
+        countedAbsDates.add(d);
+        if (absensiEffectiveDate && d < absensiEffectiveDate) {
+          absTotalHari += 1;
+          absSumScore += 100;
+          continue;
+        }
+        const recScore = absRaw?.recordsByDate.get(d);
+        if (recScore !== undefined) {
+          absTotalHari += 1;
+          absSumScore += recScore;
+        } else {
+          absMissedDays += 1;
+        }
+      }
+      if (
+        absRaw?.recordsByDate.has(todayIso) &&
+        !countedAbsDates.has(todayIso) &&
+        (!hMinus3Iso || todayIso <= hMinus3Iso) &&
+        (!absensiEffectiveDate || todayIso >= absensiEffectiveDate)
+      ) {
+        absTotalHari += 1;
+        absSumScore += absRaw.recordsByDate.get(todayIso) ?? 0;
+      }
+      const absDenom = absTotalHari + absMissedDays;
       const absensiStats = {
-        totalHari: absRaw?.totalHari || 0,
+        totalHari: absTotalHari,
         averageScore:
-          absRaw && absRaw.totalHari > 0
-            ? Math.round(absRaw.sumScore / absRaw.totalHari)
-            : null,
+          absDenom > 0 ? Math.round(absSumScore / absDenom) : null,
         todayStatus: absRaw?.todayStatus || ("belum" as const),
         todayCheckInTimeWIB: absRaw?.todayCheckInTimeWIB || null,
         todayCheckOutTimeWIB: absRaw?.todayCheckOutTimeWIB || null,

@@ -25,6 +25,18 @@ export function shiftIsoDate(dateIso: string, deltaDays: number): string {
 }
 
 /**
+ * Mengembalikan tanggal mulai berlakunya fitur absensi baru (YYYY-MM-DD, WIB)
+ * dari environment variable `ABSENSI_EFFECTIVE_DATE`.
+ * Hari kerja sebelum tanggal ini untuk peserta yang sudah berjalan dinilai 100%
+ * dan tidak dianggap alpa. Jika tidak diset/invalid, mengembalikan null.
+ */
+export function getAbsensiEffectiveDate(): string | null {
+  const raw = (process.env.ABSENSI_EFFECTIVE_DATE || "").trim();
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  return parseDateIso(raw);
+}
+
+/**
  * Mengembalikan tanggal batas akhir hari yang sudah selesai / melewati cutoff 23.00 WIB.
  * Jika saat ini <= 23.00 WIB, batasnya adalah kemarin; jika > 23.00 WIB, batasnya adalah hari ini.
  */
@@ -347,12 +359,15 @@ export function calculateFinalAttendanceScore(
   overrideWorkdays?: Set<string>,
 ): {
   totalHariHadir: number;
+  praFiturCount: number;
   tidakAbsen: number;
   totalHariKerja: number;
   sumDailyScore: number;
   averageScore: number;
   cutoffEndIso: string | null;
+  effectiveDate: string | null;
 } {
+  const effectiveDate = getAbsensiEffectiveDate();
   const { startIso, cutoffEndIso } = getHMinus3CutoffIso(
     tanggalMulaiMagang,
     tanggalSelesaiMagang,
@@ -377,12 +392,38 @@ export function calculateFinalAttendanceScore(
   }
 
   let sumDailyScore = 0;
-  for (const rec of validRecordsByDate.values()) {
-    const { dailyScore } = computeRecordDailyScore(rec);
-    sumDailyScore += dailyScore;
+  let praFiturCount = 0;
+  let postFeatureRecordedDays = 0;
+
+  if (expectedWorkdays.size > 0) {
+    for (const d of expectedWorkdays) {
+      // Hari kerja sebelum fitur absensi baru berlaku otomatis dinilai 100%
+      if (effectiveDate && d < effectiveDate) {
+        praFiturCount += 1;
+        sumDailyScore += 100;
+        continue;
+      }
+      const rec = validRecordsByDate.get(d);
+      if (rec) {
+        postFeatureRecordedDays += 1;
+        const { dailyScore } = computeRecordDailyScore(rec);
+        sumDailyScore += dailyScore;
+      }
+    }
+  } else {
+    for (const [d, rec] of validRecordsByDate.entries()) {
+      if (effectiveDate && d < effectiveDate) {
+        praFiturCount += 1;
+        sumDailyScore += 100;
+      } else {
+        postFeatureRecordedDays += 1;
+        const { dailyScore } = computeRecordDailyScore(rec);
+        sumDailyScore += dailyScore;
+      }
+    }
   }
 
-  const totalHariHadir = validRecordsByDate.size;
+  const totalHariHadir = praFiturCount + postFeatureRecordedDays;
   const totalHariKerja =
     expectedWorkdays.size > 0
       ? Math.max(expectedWorkdays.size, totalHariHadir)
@@ -394,10 +435,12 @@ export function calculateFinalAttendanceScore(
 
   return {
     totalHariHadir,
+    praFiturCount,
     tidakAbsen,
     totalHariKerja,
     sumDailyScore,
     averageScore,
     cutoffEndIso,
+    effectiveDate,
   };
 }

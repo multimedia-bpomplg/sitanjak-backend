@@ -3,7 +3,7 @@ import Absensi from "../models/Absensi";
 import Pendaftaran from "../models/pendaftaran";
 import PushReminderLog from "../models/PushReminderLog";
 import User from "../models/User";
-import { parseDateIso } from "../utils/absensiScoring";
+import { getAbsensiEffectiveDate, parseDateIso } from "../utils/absensiScoring";
 import {
   ensureDefaultHolidaysSeeded,
   isHolidayWib,
@@ -24,6 +24,14 @@ export async function runAbsenPulangReminder(
   remindedCount: number;
 }> {
   const todayIso = targetDateIso || getTodayIsoWib();
+  const effectiveDate = getAbsensiEffectiveDate();
+  if (effectiveDate && todayIso < effectiveDate) {
+    return {
+      date: todayIso,
+      skippedHoliday: `Fitur absensi baru berlaku mulai ${effectiveDate}`,
+      remindedCount: 0,
+    };
+  }
 
   await ensureDefaultHolidaysSeeded();
   const holidayCheck = await isHolidayWib(todayIso);
