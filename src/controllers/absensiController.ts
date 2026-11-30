@@ -1122,6 +1122,7 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
       getHolidayConfigSets(),
     ]);
     const { holidayDates, overrideWorkdays } = holidayConfig;
+    const effectiveDate = getAbsensiEffectiveDate();
 
     const areaFilter = String(req.query.area || "all");
     const searchQ = String(req.query.search || "")
@@ -1157,15 +1158,43 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
               ? "wfh"
               : "masuk";
 
+        const isPreFeatureRecord = Boolean(
+          effectiveDate &&
+            rec.date &&
+            rec.date < effectiveDate &&
+            meta?.statusMagang !== "Tidak Magang",
+        );
+
         const hasKoreksi = Boolean(rec.koreksiNote);
-        const normIn =
+        let normIn =
           attendanceMode === "izin"
             ? null
             : normalizeLegacyEntry("checkIn", rec.checkIn, hasKoreksi);
-        const normOut =
+        let normOut =
           attendanceMode === "izin"
             ? null
             : normalizeLegacyEntry("checkOut", rec.checkOut, hasKoreksi);
+
+        if (isPreFeatureRecord) {
+          if (normIn) {
+            normIn = {
+              ...normIn,
+              timeStatus: "on_time",
+              timeStatusLabel: "Pra-Fitur (100%)",
+              diffMinutes: 0,
+              score: 100,
+            };
+          }
+          if (normOut) {
+            normOut = {
+              ...normOut,
+              timeStatus: "on_time",
+              timeStatusLabel: "Pra-Fitur (100%)",
+              diffMinutes: 0,
+              score: 100,
+            };
+          }
+        }
 
         const isCheckInOutside = Boolean(
           normIn?.location && !normIn.location.isInsideBpom,
@@ -1173,13 +1202,17 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
         const isCheckOutOutside = Boolean(
           normOut?.location && !normOut.location.isInsideBpom,
         );
-        const isAnyOutside =
-          attendanceMode === "izin" ? false : isCheckInOutside || isCheckOutOutside;
+        const isAnyOutside = isPreFeatureRecord
+          ? false
+          : attendanceMode === "izin"
+            ? false
+            : isCheckInOutside || isCheckOutOutside;
 
         const inScore = normIn?.score ?? 0;
         const outScore = normOut?.score ?? 0;
-        const dailyScore =
-          attendanceMode === "izin"
+        const dailyScore = isPreFeatureRecord
+          ? 100
+          : attendanceMode === "izin"
             ? 100
             : hasKoreksi && typeof rec.dailyScore === "number" && rec.dailyScore > 0
               ? rec.dailyScore
@@ -1232,7 +1265,6 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
       areaFilter === "" || areaFilter === "all" || areaFilter === "missed";
 
     if (shouldIncludeMissed) {
-      const effectiveDate = getAbsensiEffectiveDate();
       const nowWib = getNowWIB();
       const todayIso = toIsoDate(nowWib);
       const defaultCutoffEndIso = isPastAttendanceCutoffWib(nowWib)
