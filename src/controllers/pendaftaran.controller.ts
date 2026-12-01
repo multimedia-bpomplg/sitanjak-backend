@@ -163,6 +163,10 @@ export const createPendaftaran = async (req: Request, res: Response) => {
 
         const pesertaPertama = pesertaFix[0];
 
+        const appUrl = (
+          process.env.NEXT_PUBLIC_APP_URL || "https://sitanjak.bpomplg.com"
+        ).replace(/\/+$/, "");
+
         const pesan = `
 📢 *PENDAFTARAN MAGANG BARU*
 
@@ -177,7 +181,7 @@ export const createPendaftaran = async (req: Request, res: Response) => {
 🕒 ${new Date().toLocaleString("id-ID")}
 
 Dashboard:
-https://sitanjak.tech/
+${appUrl}/
 `;
 
         // ================================
