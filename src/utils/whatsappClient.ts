@@ -1,7 +1,7 @@
 import makeWASocket, {
   DisconnectReason,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   WASocket,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
@@ -12,6 +12,17 @@ let sock: WASocket | null = null;
 let currentQR: string | null = null;
 let connectionStatus = "disconnected";
 let isStarting = false;
+let reconnectTimer: NodeJS.Timeout | null = null;
+
+const scheduleReconnect = (delayMs = 2000) => {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+  }
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    startWhatsapp();
+  }, delayMs);
+};
 
 export const startWhatsapp = async () => {
   try {
@@ -23,7 +34,7 @@ export const startWhatsapp = async () => {
     isStarting = true;
 
     const { state, saveCreds } = await useMultiFileAuthState("session");
-    const { version } = await fetchLatestBaileysVersion();
+    const { version } = await fetchLatestWaWebVersion();
 
     sock = makeWASocket({
       version,
@@ -31,21 +42,6 @@ export const startWhatsapp = async () => {
       auth: state,
       printQRInTerminal: false,
     });
-
-    // DEBUG untuk melihat semua grup
-    setTimeout(async () => {
-      if (!sock) return;
-
-      const groups = await sock.groupFetchAllParticipating();
-
-      console.log("===== DAFTAR GROUP =====");
-
-      Object.values(groups).forEach((group: any) => {
-        console.log("Nama Group:", group.subject);
-        console.log("ID Group:", group.id);
-        console.log("--------------------");
-      });
-    }, 5000);
 
     sock.ev.on("connection.update", async (update: any) => {
       const { connection, qr, lastDisconnect } = update;
@@ -63,6 +59,22 @@ export const startWhatsapp = async () => {
         currentQR = null;
 
         console.log("✅ WhatsApp Connected");
+
+        // DEBUG untuk melihat semua grup (hanya saat koneksi benar-benar terbuka)
+        try {
+          if (!sock) return;
+          const groups = await sock.groupFetchAllParticipating();
+
+          console.log("===== DAFTAR GROUP =====");
+
+          Object.values(groups).forEach((group: any) => {
+            console.log("Nama Group:", group.subject);
+            console.log("ID Group:", group.id);
+            console.log("--------------------");
+          });
+        } catch (err) {
+          console.error("❌ Gagal mengambil daftar group saat connect:", err);
+        }
       }
 
       // ❌ Jika koneksi tertutup
@@ -91,18 +103,14 @@ export const startWhatsapp = async () => {
           currentQR = null;
 
           // ⏳ delay biar tidak bentrok
-          setTimeout(() => {
-            startWhatsapp();
-          }, 2000);
+          scheduleReconnect(2000);
 
           return;
         }
 
         // 🔄 reconnect normal (tanpa reset)
         console.log("🔄 Reconnecting...");
-        setTimeout(() => {
-          startWhatsapp();
-        }, 2000);
+        scheduleReconnect(2000);
       }
     });
 
@@ -121,7 +129,7 @@ export const getStatus = () => connectionStatus;
 
 export const sendWhatsappGroup = async (groupId: string, message: string) => {
   try {
-    if (!sock) {
+    if (!sock || connectionStatus !== "connected") {
       console.log("❌ WhatsApp belum connect");
       return;
     }
@@ -139,7 +147,7 @@ export const sendWhatsappGroup = async (groupId: string, message: string) => {
 // Cek Grub
 export const getWhatsappGroups = async () => {
   try {
-    if (!sock) {
+    if (!sock || connectionStatus !== "connected") {
       return [];
     }
 
@@ -161,6 +169,11 @@ export const getWhatsappGroups = async () => {
 // reset Data
 export const resetWhatsappSession = async () => {
   try {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
     const sessionPath = path.join(process.cwd(), "session");
 
     if (fs.existsSync(sessionPath)) {
