@@ -8,6 +8,8 @@ import Pendaftaran from "../models/pendaftaran";
 import Logbook from "../models/Logbook";
 import LaporanAkhir from "../models/LaporanAkhir";
 import Feedback from "../models/Feedback";
+import SuratSelesaiMagang from "../models/SuratSelesaiMagang";
+import SertifikatMagang from "../models/SertifikatMagang";
 import { sendEmail } from "../utils/sendEmail";
 import { adminEmailTemplate } from "../utils/adminEmailTemplate";
 
@@ -467,6 +469,18 @@ const toWibIsoDate = (value?: string | Date | null): string | null => {
   return date.toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
 };
 
+const diffCalendarDaysIso = (
+  targetIso: string,
+  baseIso: string,
+): number | null => {
+  const [ty, tm, td] = targetIso.split("-").map(Number);
+  const [by, bm, bd] = baseIso.split("-").map(Number);
+  if (!ty || !tm || !td || !by || !bm || !bd) return null;
+  const targetUtc = Date.UTC(ty, tm - 1, td);
+  const baseUtc = Date.UTC(by, bm - 1, bd);
+  return Math.round((targetUtc - baseUtc) / (1000 * 60 * 60 * 24));
+};
+
 export const getAdminDashboardSummary = async (req: any, res: Response) => {
   try {
     const adminId = req.user.id;
@@ -523,6 +537,18 @@ export const getAdminDashboardSummary = async (req: any, res: Response) => {
     let pesertaSelesai = 0;
     let pesertaTanpaMentor = 0;
 
+    const pesertaAkanSelesaiRaw: Array<{
+      pendaftaranId: string;
+      nama: string;
+      email: string;
+      posisi: string;
+      asal: { jenis?: string; nama?: string } | null;
+      tanggalMulaiMagang: string;
+      tanggalSelesaiMagang: string;
+      sisaHari: number;
+      mentor: { name?: string; email?: string; posisiMentor?: string } | null;
+    }> = [];
+
     pendaftaranList.forEach((doc: any) => {
       if (doc.status === "Menunggu") pendaftaranMenunggu += 1;
       else if (doc.status === "Sedang Diproses") pendaftaranSedangDiproses += 1;
@@ -558,10 +584,73 @@ export const getAdminDashboardSummary = async (req: any, res: Response) => {
             pesertaSelesai += 1;
           } else {
             pesertaSedangMagang += 1;
+            if (endIso) {
+              const sisaHari = diffCalendarDaysIso(endIso, todayIso);
+              if (sisaHari !== null && sisaHari >= 0 && sisaHari <= 10) {
+                pesertaAkanSelesaiRaw.push({
+                  pendaftaranId: String(doc._id),
+                  nama: ps.nama || "-",
+                  email: ps.email || "",
+                  posisi: ps.posisi || "-",
+                  asal: ps.asal || null,
+                  tanggalMulaiMagang: ps.tanggalMulaiMagang || "",
+                  tanggalSelesaiMagang: endIso,
+                  sisaHari,
+                  mentor: ps.mentor
+                    ? {
+                        name: ps.mentor.name,
+                        email: ps.mentor.email,
+                        posisiMentor: ps.mentor.posisiMentor,
+                      }
+                    : null,
+                });
+              }
+            }
           }
         });
       }
     });
+
+    let pesertaAkanSelesai: Array<
+      (typeof pesertaAkanSelesaiRaw)[number] & {
+        hasSuratSelesai: boolean;
+        hasSertifikat: boolean;
+      }
+    > = [];
+
+    if (pesertaAkanSelesaiRaw.length > 0) {
+      const [suratDocs, sertifikatDocs] = await Promise.all([
+        SuratSelesaiMagang.find().select("email").lean(),
+        SertifikatMagang.find().select("email").lean(),
+      ]);
+
+      const suratEmailSet = new Set(
+        suratDocs
+          .map((s: any) => String(s.email || "").trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const sertifikatEmailSet = new Set(
+        sertifikatDocs
+          .map((s: any) => String(s.email || "").trim().toLowerCase())
+          .filter(Boolean),
+      );
+
+      pesertaAkanSelesai = pesertaAkanSelesaiRaw
+        .map((item) => {
+          const emailKey = item.email.trim().toLowerCase();
+          return {
+            ...item,
+            hasSuratSelesai: Boolean(emailKey && suratEmailSet.has(emailKey)),
+            hasSertifikat: Boolean(
+              emailKey && sertifikatEmailSet.has(emailKey),
+            ),
+          };
+        })
+        .sort(
+          (a, b) =>
+            a.sisaHari - b.sisaHari || a.nama.localeCompare(b.nama, "id-ID"),
+        );
+    }
 
     const pendaftaranTerbaru = pendaftaranList.map((doc: any) => ({
       _id: doc._id,
@@ -601,6 +690,7 @@ export const getAdminDashboardSummary = async (req: any, res: Response) => {
         pesertaBelumMulai,
         pesertaSelesai,
         pesertaTanpaMentor,
+        pesertaAkanSelesaiH10: pesertaAkanSelesai.length,
         totalAkunPeserta: pesertaUsers.length,
         akunPesertaAktif: pesertaUsers.filter((u: any) => u.status === "Aktif")
           .length,
@@ -613,6 +703,7 @@ export const getAdminDashboardSummary = async (req: any, res: Response) => {
         totalFeedback,
         feedbackBelumDirespon,
       },
+      pesertaAkanSelesai,
       pendaftaranTerbaru,
     });
   } catch (error) {
