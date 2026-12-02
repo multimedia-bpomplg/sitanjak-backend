@@ -663,6 +663,7 @@ export const getAdminDashboardSummary = async (req: any, res: Response) => {
         email: ps.email,
         wa: ps.wa,
         posisi: ps.posisi,
+        subPosisi: ps.subPosisi || "",
         jurusan: ps.jurusan,
         asal: ps.asal || null,
         tanggalMulaiMagang: ps.tanggalMulaiMagang,

@@ -6,6 +6,10 @@ import { passwordChangedEmail } from "../utils/ALERTEmail";
 import Pendaftaran from "../models/pendaftaran";
 import { resolveKategoriMagang } from "../utils/pesertaKategori";
 
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /* ======================================================
    GET DATA PESERTA LOGIN (PROFILE PESERTA)
    - Digunakan di dashboard peserta
@@ -18,14 +22,32 @@ export const getPesertaMe = async (req: any, res: Response) => {
 
     // Ambil data user (tanpa password)
     const user = await User.findById(userId).select(
-      "name email roles posisiMagang jurusan kategoriMagang",
+      "name email roles posisiMagang jurusan kategoriMagang nim nisn jenjangPendidikan",
     );
 
-    // Ambil data pendaftaran + mentor (jika ada)
-    const pendaftaran = await Pendaftaran.findOne({ user: userId }).populate(
-      "mentor",
-      "name email posisiMentor",
-    );
+    // Ambil data pendaftaran + mentor (prioritaskan berdasarkan user, fallback email)
+    let pendaftaran = await Pendaftaran.findOne({ user: userId })
+      .sort({ createdAt: -1 })
+      .populate("peserta.mentor", "name email posisiMentor");
+
+    if (!pendaftaran && user?.email) {
+      const emailRegex = new RegExp(
+        `^${escapeRegex(user.email.trim())}$`,
+        "i",
+      );
+      pendaftaran =
+        (await Pendaftaran.findOne({
+          status: "Disetujui",
+          "peserta.email": emailRegex,
+        })
+          .sort({ createdAt: -1 })
+          .populate("peserta.mentor", "name email posisiMentor")) ||
+        (await Pendaftaran.findOne({
+          "peserta.email": emailRegex,
+        })
+          .sort({ createdAt: -1 })
+          .populate("peserta.mentor", "name email posisiMentor"));
+    }
 
     const kategoriMagang = resolveKategoriMagang(
       user?.jurusan,
@@ -45,6 +67,122 @@ export const getPesertaMe = async (req: any, res: Response) => {
   } catch (err) {
     // Error server
     res.status(500).json({ message: "Gagal mengambil data peserta" });
+  }
+};
+
+/* ======================================================
+   LENGKAPI PROFIL PESERTA (NIM UNTUK MAHASISWA / NISN UNTUK SMA/SMK)
+====================================================== */
+export const lengkapiProfilPeserta = async (req: any, res: Response) => {
+  try {
+    const userId = req.user.id;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ message: "User tidak ditemukan" });
+    }
+
+    const emailTrimmed = String(user.email || "").trim();
+    const emailRegex = emailTrimmed
+      ? new RegExp(`^${escapeRegex(emailTrimmed)}$`, "i")
+      : null;
+
+    // Cari pendaftaran milik peserta untuk mengetahui asal jenis (Universitas / SMK)
+    let pendaftaranList: any[] = [];
+    if (emailRegex) {
+      pendaftaranList = await Pendaftaran.find({
+        "peserta.email": emailRegex,
+      }).sort({ createdAt: -1 });
+    }
+
+    let matchedAsalJenis = "";
+    for (const pend of pendaftaranList) {
+      const found = (pend.peserta || []).find(
+        (ps: any) =>
+          String(ps.email || "").trim().toLowerCase() ===
+          emailTrimmed.toLowerCase(),
+      );
+      if (found?.asal?.jenis) {
+        matchedAsalJenis = String(found.asal.jenis).trim();
+        break;
+      }
+    }
+
+    let jenjang: "Mahasiswa" | "SMA/SMK" | "" = "";
+    if (matchedAsalJenis === "Universitas") {
+      jenjang = "Mahasiswa";
+    } else if (matchedAsalJenis === "SMK") {
+      jenjang = "SMA/SMK";
+    } else {
+      const rawJenjang = String(req.body?.jenjangPendidikan || "").trim();
+      if (rawJenjang === "Mahasiswa" || rawJenjang === "SMA/SMK") {
+        jenjang = rawJenjang;
+      }
+    }
+
+    if (!jenjang) {
+      return res.status(400).json({
+        message: "Pilih jenjang pendidikan (Mahasiswa atau SMA/SMK)",
+      });
+    }
+
+    let cleanNim = "";
+    let cleanNisn = "";
+
+    if (jenjang === "Mahasiswa") {
+      cleanNim = String(req.body?.nim || "").trim();
+      if (!/^[A-Za-z0-9._/-]{5,30}$/.test(cleanNim)) {
+        return res.status(400).json({
+          message:
+            "NIM wajib diisi (5–30 karakter huruf/angka, tanpa spasi)",
+        });
+      }
+    } else {
+      cleanNisn = String(req.body?.nisn || "").trim();
+      if (!/^\d{10}$/.test(cleanNisn)) {
+        return res.status(400).json({
+          message: "NISN wajib diisi berupa 10 digit angka",
+        });
+      }
+    }
+
+    user.jenjangPendidikan = jenjang;
+    user.nim = cleanNim;
+    user.nisn = cleanNisn;
+    await user.save();
+
+    // Sinkronkan ke seluruh record Pendaftaran yang memuat email peserta ini
+    if (pendaftaranList.length > 0) {
+      await Promise.all(
+        pendaftaranList.map(async (pend) => {
+          let modified = false;
+          for (const ps of pend.peserta || []) {
+            if (
+              String(ps.email || "").trim().toLowerCase() ===
+              emailTrimmed.toLowerCase()
+            ) {
+              ps.nim = cleanNim;
+              ps.nisn = cleanNisn;
+              modified = true;
+            }
+          }
+          if (modified) {
+            await pend.save();
+          }
+        }),
+      );
+    }
+
+    return res.json({
+      message: "Profil berhasil dilengkapi",
+      nim: cleanNim,
+      nisn: cleanNisn,
+      jenjangPendidikan: jenjang,
+    });
+  } catch (error) {
+    console.error("Lengkapi profil peserta error:", error);
+    return res.status(500).json({
+      message: "Gagal menyimpan kelengkapan profil",
+    });
   }
 };
 

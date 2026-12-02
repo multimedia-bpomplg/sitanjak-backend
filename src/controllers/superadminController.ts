@@ -105,7 +105,9 @@ export const getPeserta = async (req: Request, res: Response) => {
     const users = await User.find({
       roles: rolePeserta._id,
     })
-      .select("name email status periode jurusan kategoriMagang createdAt")
+      .select(
+        "name email status periode jurusan kategoriMagang nim nisn jenjangPendidikan createdAt",
+      )
       .sort({ createdAt: -1 });
 
     /* ================= PENDAFTARAN ================= */
@@ -118,6 +120,8 @@ export const getPeserta = async (req: Request, res: Response) => {
       let statusMagang = "Menunggu";
       let jurusan = user.jurusan || "";
       let kategoriMagang = user.kategoriMagang;
+      let nim = (user as any).nim || "";
+      let nisn = (user as any).nisn || "";
 
       for (const daftar of pendaftaran) {
         const peserta = daftar.peserta.find(
@@ -134,12 +138,20 @@ export const getPeserta = async (req: Request, res: Response) => {
           if (!kategoriMagang && (peserta as any).kategoriMagang) {
             kategoriMagang = (peserta as any).kategoriMagang;
           }
+          if (!nim && (peserta as any).nim) {
+            nim = (peserta as any).nim;
+          }
+          if (!nisn && (peserta as any).nisn) {
+            nisn = (peserta as any).nisn;
+          }
           break;
         }
       }
 
       return {
         ...user.toObject(),
+        nim,
+        nisn,
         jurusan,
         kategoriMagang: resolveKategoriMagang(jurusan, kategoriMagang),
         statusMagang,
@@ -205,9 +217,9 @@ export const aktifkanPeserta = async (req: Request, res: Response) => {
 export const updatePosisiPeserta = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { indexPeserta, posisi } = req.body;
+    const { indexPeserta, posisi, subPosisi } = req.body;
 
-    console.log("UPDATE POSISI MASUK:", { id, indexPeserta, posisi });
+    console.log("UPDATE POSISI MASUK:", { id, indexPeserta, posisi, subPosisi });
 
     if (indexPeserta === undefined || !posisi) {
       return res.status(400).json({
@@ -235,12 +247,24 @@ export const updatePosisiPeserta = async (req: Request, res: Response) => {
       });
     }
 
-    // ✅ UPDATE POSISI
-    pendaftaran.peserta[index].posisi = posisi;
+    const cleanPosisi = String(posisi).trim();
+    const isPengujian = cleanPosisi.toLowerCase() === "fungsi pengujian";
+
+    // ✅ UPDATE POSISI & SUB-POSISI
+    pendaftaran.peserta[index].posisi = cleanPosisi;
+    pendaftaran.peserta[index].subPosisi = isPengujian
+      ? String(subPosisi || "").trim()
+      : "";
     await pendaftaran.save();
+
+    const populated = await Pendaftaran.findById(id).populate(
+      "peserta.mentor",
+      "name email posisiMentor",
+    );
 
     return res.status(200).json({
       message: "Posisi magang berhasil diperbarui",
+      data: populated || pendaftaran,
     });
   } catch (error: any) {
     console.error("[UPDATE POSISI ERROR]", error);

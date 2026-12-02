@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import Pendaftaran from "../models/pendaftaran";
-import Formasi, { IKuotaBulanan } from "../models/Formasi";
+import Formasi, { IKuotaBulanan, ISubBagianFormasi } from "../models/Formasi";
 
 // Default Formasi
 const DEFAULT_FORMASI = [
@@ -11,6 +11,25 @@ const DEFAULT_FORMASI = [
   "Fungsi Infokom",
 ];
 
+export const DEFAULT_PENGUJIAN_SUB_BAGIAN: Array<{
+  kode: string;
+  title: string;
+  kuota: number;
+}> = [
+  { kode: "mikrobiologi", title: "Mikrobiologi", kuota: 3 },
+  { kode: "pangan-dan-air", title: "Pangan dan Air", kuota: 3 },
+  {
+    kode: "obat-tradisional-dan-suplemen-kesehatan",
+    title: "Obat Tradisional dan Suplemen Kesehatan",
+    kuota: 3,
+  },
+  { kode: "kosmetika", title: "Kosmetika", kuota: 3 },
+  { kode: "obat", title: "Obat", kuota: 3 },
+];
+
+export const isFungsiPengujianTitle = (title?: string | null): boolean =>
+  String(title || "").trim().toLowerCase() === "fungsi pengujian";
+
 const MONTH_KEY_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const getCurrentMonthKeyWib = (): string => {
@@ -19,7 +38,7 @@ const getCurrentMonthKeyWib = (): string => {
     .slice(0, 7);
 };
 
-const toIsoDateOnly = (value?: string): string | null => {
+export const toIsoDateOnly = (value?: string): string | null => {
   if (!value) return null;
   const trimmed = String(value).trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
@@ -30,7 +49,9 @@ const toIsoDateOnly = (value?: string): string | null => {
   return date.toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
 };
 
-const getMonthBounds = (monthKey: string): { start: string; end: string } => {
+export const getMonthBounds = (
+  monthKey: string,
+): { start: string; end: string } => {
   const [year, month] = monthKey.split("-").map(Number);
   const lastDay = new Date(year, month, 0).getDate();
   const mm = String(month).padStart(2, "0");
@@ -40,7 +61,7 @@ const getMonthBounds = (monthKey: string): { start: string; end: string } => {
   };
 };
 
-const overlapsMonth = (
+export const overlapsMonth = (
   mulai: string | undefined,
   selesai: string | undefined,
   monthKey: string,
@@ -52,7 +73,7 @@ const overlapsMonth = (
   return startIso <= end && endIso >= start;
 };
 
-const getEffectiveKuotaForMonth = (
+export const getEffectiveKuotaForMonth = (
   kuotaDefault: number,
   kuotaBulanan: IKuotaBulanan[] | undefined,
   monthKey: string,
@@ -61,21 +82,93 @@ const getEffectiveKuotaForMonth = (
   return override ? override.kuota : kuotaDefault;
 };
 
+const normalizeBulananSorted = (
+  list?: IKuotaBulanan[] | any[],
+): IKuotaBulanan[] => {
+  if (!Array.isArray(list)) return [];
+  return [...list]
+    .map((k: any) => ({ bulan: String(k.bulan), kuota: Number(k.kuota) }))
+    .sort((a, b) => a.bulan.localeCompare(b.bulan));
+};
+
+const buildAggregatedParentKuotaBulanan = (
+  subs: Array<{ kuotaDefault: number; kuotaBulanan: IKuotaBulanan[] }>,
+): IKuotaBulanan[] => {
+  const allMonths = new Set<string>();
+  subs.forEach((s) => {
+    s.kuotaBulanan.forEach((k) => allMonths.add(k.bulan));
+  });
+  return Array.from(allMonths)
+    .sort()
+    .map((bulan) => ({
+      bulan,
+      kuota: subs.reduce(
+        (sum, s) =>
+          sum + getEffectiveKuotaForMonth(s.kuotaDefault, s.kuotaBulanan, bulan),
+        0,
+      ),
+    }));
+};
+
 export const getFormasi = async (req: Request, res: Response) => {
   try {
     const count = await Formasi.countDocuments();
 
     if (count === 0) {
-      const data = DEFAULT_FORMASI.map((item) => ({
-        title: item,
-        kuota: 5,
-      }));
+      const data = DEFAULT_FORMASI.map((item) => {
+        const isPengujian = isFungsiPengujianTitle(item);
+        const subBagian = isPengujian
+          ? DEFAULT_PENGUJIAN_SUB_BAGIAN.map((s) => ({
+              kode: s.kode,
+              title: s.title,
+              kuota: s.kuota,
+              kuotaBulanan: [],
+            }))
+          : [];
+        return {
+          title: item,
+          kode: buildKodeSlug(item),
+          kuota: isPengujian ? 15 : 5,
+          kuotaBulanan: [],
+          subBagian,
+          jurusan: [],
+          isActive: true,
+        };
+      });
       await Formasi.insertMany(data);
     }
 
     const formasi = await Formasi.find();
 
-    // Ambil data statistik pendaftar aktif dan selesai
+    // Auto-sinkronisasi sub-bagian default pada dokumen Fungsi Pengujian lama bila belum ada
+    for (const item of formasi) {
+      if (
+        isFungsiPengujianTitle(item.title) &&
+        (!Array.isArray(item.subBagian) || item.subBagian.length === 0)
+      ) {
+        const defaultSubs: ISubBagianFormasi[] =
+          DEFAULT_PENGUJIAN_SUB_BAGIAN.map((s) => ({
+            kode: s.kode,
+            title: s.title,
+            kuota: s.kuota,
+            kuotaBulanan: [],
+          }));
+        const totalDefaultKuota = defaultSubs.reduce(
+          (sum, s) => sum + s.kuota,
+          0,
+        );
+        await Formasi.findByIdAndUpdate(item._id, {
+          $set: {
+            subBagian: defaultSubs,
+            kuota: totalDefaultKuota,
+          },
+        });
+        item.subBagian = defaultSubs;
+        item.kuota = totalDefaultKuota;
+      }
+    }
+
+    // Ambil data statistik pendaftar aktif dan selesai per posisi & subPosisi
     const statistik = await Pendaftaran.aggregate([
       {
         $match: {
@@ -93,7 +186,10 @@ export const getFormasi = async (req: Request, res: Response) => {
       },
       {
         $group: {
-          _id: "$peserta.posisi",
+          _id: {
+            posisi: "$peserta.posisi",
+            subPosisi: { $ifNull: ["$peserta.subPosisi", ""] },
+          },
 
           aktif: {
             $sum: {
@@ -139,25 +235,116 @@ export const getFormasi = async (req: Request, res: Response) => {
 
     // Gabungkan data
     const result = formasi.map((item) => {
-      const found = statistik.find((s) => s._id === item.title);
-
-      const jumlahPendaftar = found ? found.aktif : 0;
-      const jumlahSelesaiMagang = found ? found.selesai : 0;
-      const kuotaDefault = item.kuota ?? 0;
-      const kuotaBulanan: IKuotaBulanan[] = Array.isArray(item.kuotaBulanan)
-        ? [...item.kuotaBulanan]
-            .map((k: any) => ({ bulan: k.bulan, kuota: k.kuota }))
-            .sort((a, b) => a.bulan.localeCompare(b.bulan))
-        : [];
-
-      const kuotaBulanIni = getEffectiveKuotaForMonth(
-        kuotaDefault,
-        kuotaBulanan,
-        currentMonthKey,
+      const normalizedItemTitle = String(item.title || "")
+        .trim()
+        .toLowerCase();
+      const matchingStats = statistik.filter(
+        (s) =>
+          String(s._id?.posisi || "")
+            .trim()
+            .toLowerCase() === normalizedItemTitle,
       );
 
-      const mulaiList: string[] = found?.tanggalMulaiMagangList || [];
-      const selesaiList: string[] = found?.tanggalSelesaiMagangList || [];
+      let jumlahPendaftar = 0;
+      let jumlahSelesaiMagang = 0;
+      const mulaiList: string[] = [];
+      const selesaiList: string[] = [];
+      const statusMagangList: string[] = [];
+
+      matchingStats.forEach((s) => {
+        jumlahPendaftar += s.aktif || 0;
+        jumlahSelesaiMagang += s.selesai || 0;
+        if (Array.isArray(s.tanggalMulaiMagangList)) {
+          mulaiList.push(...s.tanggalMulaiMagangList);
+        }
+        if (Array.isArray(s.tanggalSelesaiMagangList)) {
+          selesaiList.push(...s.tanggalSelesaiMagangList);
+        }
+        if (Array.isArray(s.statusMagangList)) {
+          statusMagangList.push(...s.statusMagangList);
+        }
+      });
+
+      const rawSubs: any[] = Array.isArray(item.subBagian)
+        ? item.subBagian
+        : [];
+
+      const subBagian = rawSubs.map((sub) => {
+        const subTitleNorm = String(sub.title || "")
+          .trim()
+          .toLowerCase();
+        const subKodeNorm = String(sub.kode || "")
+          .trim()
+          .toLowerCase();
+
+        const subMatched = matchingStats.filter((s) => {
+          const sp = String(s._id?.subPosisi || "")
+            .trim()
+            .toLowerCase();
+          return sp !== "" && (sp === subTitleNorm || sp === subKodeNorm);
+        });
+
+        let subAktif = 0;
+        let subSelesai = 0;
+        const subMulai: string[] = [];
+        const subSelesaiList: string[] = [];
+        const subStatusList: string[] = [];
+
+        subMatched.forEach((s) => {
+          subAktif += s.aktif || 0;
+          subSelesai += s.selesai || 0;
+          if (Array.isArray(s.tanggalMulaiMagangList)) {
+            subMulai.push(...s.tanggalMulaiMagangList);
+          }
+          if (Array.isArray(s.tanggalSelesaiMagangList)) {
+            subSelesaiList.push(...s.tanggalSelesaiMagangList);
+          }
+          if (Array.isArray(s.statusMagangList)) {
+            subStatusList.push(...s.statusMagangList);
+          }
+        });
+
+        const subKuotaDefault = sub.kuota ?? 3;
+        const subKuotaBulanan = normalizeBulananSorted(sub.kuotaBulanan);
+        const subKuotaBulanIni = getEffectiveKuotaForMonth(
+          subKuotaDefault,
+          subKuotaBulanan,
+          currentMonthKey,
+        );
+        const subTerisiBulanIni = subMulai.reduce((acc, mulai, idx) => {
+          return overlapsMonth(mulai, subSelesaiList[idx], currentMonthKey)
+            ? acc + 1
+            : acc;
+        }, 0);
+
+        return {
+          kode: sub.kode,
+          title: sub.title,
+          kuota: subKuotaBulanIni,
+          kuotaDefault: subKuotaDefault,
+          kuotaBulanan: subKuotaBulanan,
+          jumlahPendaftar: subAktif,
+          jumlahSelesaiMagang: subSelesai,
+          sisaKuota: Math.max(0, subKuotaBulanIni - subTerisiBulanIni),
+          statusMagang: subStatusList,
+          tanggalMulaiMagang: subMulai,
+          tanggalSelesaiMagang: subSelesaiList,
+        };
+      });
+
+      const hasSubBagian = subBagian.length > 0;
+      const kuotaDefault = hasSubBagian
+        ? subBagian.reduce((sum, s) => sum + s.kuotaDefault, 0)
+        : (item.kuota ?? 0);
+
+      const kuotaBulanan = hasSubBagian
+        ? buildAggregatedParentKuotaBulanan(subBagian)
+        : normalizeBulananSorted(item.kuotaBulanan);
+
+      const kuotaBulanIni = hasSubBagian
+        ? subBagian.reduce((sum, s) => sum + s.kuota, 0)
+        : getEffectiveKuotaForMonth(kuotaDefault, kuotaBulanan, currentMonthKey);
+
       const terisiBulanIni = mulaiList.reduce((acc, mulai, idx) => {
         return overlapsMonth(mulai, selesaiList[idx], currentMonthKey)
           ? acc + 1
@@ -173,6 +360,7 @@ export const getFormasi = async (req: Request, res: Response) => {
         kuota: kuotaBulanIni,
         kuotaDefault,
         kuotaBulanan,
+        subBagian,
         jurusan: Array.isArray(item.jurusan) ? item.jurusan : [],
         kode: item.kode || item.title.toUpperCase().replace(/\s/g, "-"),
 
@@ -180,7 +368,7 @@ export const getFormasi = async (req: Request, res: Response) => {
         jumlahSelesaiMagang,
         sisaKuota,
 
-        statusMagang: found?.statusMagangList || [],
+        statusMagang: statusMagangList,
         tanggalMulaiMagang: mulaiList,
         tanggalSelesaiMagang: selesaiList,
       };
@@ -287,7 +475,74 @@ export const createFormasi = async (req: Request, res: Response) => {
 export const updateKuotaFormasi = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { kuota, kuotaBulanan } = req.body;
+    const { kuota, kuotaBulanan, subBagianKode } = req.body;
+
+    if (subBagianKode) {
+      const existing: any = await Formasi.findById(id);
+      if (!existing) {
+        return res.status(404).json({ message: "Formasi tidak ditemukan" });
+      }
+      const subIdx = (existing.subBagian || []).findIndex(
+        (s: any) =>
+          String(s.kode || "").toLowerCase() ===
+          String(subBagianKode).trim().toLowerCase(),
+      );
+      if (subIdx === -1) {
+        return res
+          .status(404)
+          .json({ message: "Sub-bagian formasi tidak ditemukan" });
+      }
+
+      if (kuota !== undefined) {
+        const parsedKuota = Number(kuota);
+        if (!Number.isInteger(parsedKuota) || parsedKuota < 0) {
+          return res.status(400).json({
+            message: "Kuota standar harus berupa bilangan bulat >= 0",
+          });
+        }
+        existing.subBagian[subIdx].kuota = parsedKuota;
+      }
+
+      if (kuotaBulanan !== undefined) {
+        if (!Array.isArray(kuotaBulanan)) {
+          return res.status(400).json({
+            message: "kuotaBulanan harus berupa array",
+          });
+        }
+        const normalizedMap = new Map<string, number>();
+        for (const entry of kuotaBulanan) {
+          const bulan = String(entry?.bulan || "").trim();
+          const nilai = Number(entry?.kuota);
+          if (!MONTH_KEY_REGEX.test(bulan)) {
+            return res.status(400).json({
+              message: `Format bulan "${bulan}" tidak valid (gunakan YYYY-MM)`,
+            });
+          }
+          if (!Number.isInteger(nilai) || nilai < 0) {
+            return res.status(400).json({
+              message: `Kuota untuk bulan ${bulan} harus berupa bilangan bulat >= 0`,
+            });
+          }
+          normalizedMap.set(bulan, nilai);
+        }
+        existing.subBagian[subIdx].kuotaBulanan = Array.from(
+          normalizedMap.entries(),
+        )
+          .map(([bulan, nilai]) => ({ bulan, kuota: nilai }))
+          .sort((a, b) => a.bulan.localeCompare(b.bulan));
+      }
+
+      existing.kuota = (existing.subBagian || []).reduce(
+        (sum: number, s: any) => sum + Number(s.kuota ?? 0),
+        0,
+      );
+      await existing.save();
+
+      return res.json({
+        message: "Kuota sub-bagian formasi berhasil diperbarui",
+        data: existing,
+      });
+    }
 
     const updateFields: Record<string, any> = {};
 
@@ -364,7 +619,7 @@ export const updateKuotaFormasi = async (req: Request, res: Response) => {
 export const upsertKuotaBulanan = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { bulan, kuota } = req.body;
+    const { bulan, kuota, subBagianKode } = req.body;
 
     const bulanStr = String(bulan || "").trim();
     const parsedKuota = Number(kuota);
@@ -378,6 +633,41 @@ export const upsertKuotaBulanan = async (req: Request, res: Response) => {
     if (!Number.isInteger(parsedKuota) || parsedKuota < 0) {
       return res.status(400).json({
         message: "Kuota bulanan harus berupa bilangan bulat >= 0",
+      });
+    }
+
+    if (subBagianKode) {
+      const existing: any = await Formasi.findById(id);
+      if (!existing) {
+        return res.status(404).json({
+          message: "Formasi tidak ditemukan",
+        });
+      }
+      const subIdx = (existing.subBagian || []).findIndex(
+        (s: any) =>
+          String(s.kode || "").toLowerCase() ===
+          String(subBagianKode).trim().toLowerCase(),
+      );
+      if (subIdx === -1) {
+        return res.status(404).json({
+          message: "Sub-bagian formasi tidak ditemukan",
+        });
+      }
+
+      const currentOverrides: IKuotaBulanan[] = Array.isArray(
+        existing.subBagian[subIdx].kuotaBulanan,
+      )
+        ? existing.subBagian[subIdx].kuotaBulanan
+        : [];
+      const filtered = currentOverrides.filter((k) => k.bulan !== bulanStr);
+      filtered.push({ bulan: bulanStr, kuota: parsedKuota });
+      filtered.sort((a, b) => a.bulan.localeCompare(b.bulan));
+      existing.subBagian[subIdx].kuotaBulanan = filtered;
+      await existing.save();
+
+      return res.json({
+        message: `Kuota khusus bulan ${bulanStr} berhasil disimpan`,
+        data: existing,
       });
     }
 
@@ -420,10 +710,38 @@ export const deleteKuotaBulanan = async (req: Request, res: Response) => {
   try {
     const { id, bulan } = req.params;
     const bulanStr = String(bulan || "").trim();
+    const subBagianKode = String(
+      req.query?.subBagianKode || req.body?.subBagianKode || "",
+    ).trim();
 
     if (!MONTH_KEY_REGEX.test(bulanStr)) {
       return res.status(400).json({
         message: "Format bulan tidak valid",
+      });
+    }
+
+    if (subBagianKode) {
+      const existing: any = await Formasi.findById(id);
+      if (!existing) {
+        return res.status(404).json({ message: "Formasi tidak ditemukan" });
+      }
+      const subIdx = (existing.subBagian || []).findIndex(
+        (s: any) =>
+          String(s.kode || "").toLowerCase() === subBagianKode.toLowerCase(),
+      );
+      if (subIdx === -1) {
+        return res
+          .status(404)
+          .json({ message: "Sub-bagian formasi tidak ditemukan" });
+      }
+      existing.subBagian[subIdx].kuotaBulanan = (
+        existing.subBagian[subIdx].kuotaBulanan || []
+      ).filter((k: any) => k.bulan !== bulanStr);
+      await existing.save();
+
+      return res.json({
+        message: `Penyesuaian kuota bulan ${bulanStr} berhasil dihapus (kembali ke kuota standar)`,
+        data: existing,
       });
     }
 

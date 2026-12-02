@@ -8,6 +8,9 @@ export interface IUser extends Document {
   status: "Aktif" | "Nonaktif";
   jurusan: string;
   kategoriMagang?: "PKPA" | "Reguler";
+  nim?: string;
+  nisn?: string;
+  jenjangPendidikan?: "Mahasiswa" | "SMA/SMK" | "";
   posisiMentor?: string;
   nip?: string;
   wa?: string;
@@ -33,6 +36,21 @@ const userSchema: Schema = new Schema(
       type: String,
       enum: ["PKPA", "Reguler"],
       default: "Reguler",
+    },
+    nim: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    nisn: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    jenjangPendidikan: {
+      type: String,
+      enum: ["Mahasiswa", "SMA/SMK", ""],
+      default: "",
     },
     posisiMentor: {
       type: String,

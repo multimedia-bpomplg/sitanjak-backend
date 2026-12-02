@@ -237,7 +237,10 @@ const mapPesertaRecord = (ps: any, pendaftaran: any) => ({
   nama: ps.nama,
   email: ps.email,
   wa: ps.wa,
+  nim: ps.nim || "",
+  nisn: ps.nisn || "",
   posisi: ps.posisi,
+  subPosisi: ps.subPosisi || "",
   jurusan: ps.jurusan,
   kategoriMagang: resolveKategoriMagang(ps.jurusan, ps.kategoriMagang),
   asal: ps.asal
@@ -281,11 +284,37 @@ const fetchMentorPesertaRecords = async (mentorId: string) => {
     "peserta.mentor": mentorId,
   }).populate("peserta.mentor", "name email posisiMentor");
 
-  return pendaftaranList.flatMap((pendaftaran) =>
+  const mapped = pendaftaranList.flatMap((pendaftaran) =>
     pendaftaran.peserta
       .filter((ps: any) => ps.mentor && ps.mentor._id.toString() === mentorId)
       .map((ps: any) => mapPesertaRecord(ps, pendaftaran)),
   );
+
+  const emailsToLookup = mapped
+    .filter((item) => !item.nim && !item.nisn && item.email)
+    .map((item) => String(item.email).trim().toLowerCase());
+
+  if (emailsToLookup.length > 0) {
+    const users = await User.find({
+      email: { $in: emailsToLookup },
+    })
+      .select("email nim nisn")
+      .lean<any[]>();
+    const userMap = new Map(
+      users.map((u) => [String(u.email || "").trim().toLowerCase(), u]),
+    );
+    mapped.forEach((item) => {
+      if (!item.nim && !item.nisn && item.email) {
+        const matched = userMap.get(String(item.email).trim().toLowerCase());
+        if (matched) {
+          item.nim = matched.nim || "";
+          item.nisn = matched.nisn || "";
+        }
+      }
+    });
+  }
+
+  return mapped;
 };
 
 /* ================= GET PESERTA BIMBINGAN (FULL + MAGANG DATE) ================= */

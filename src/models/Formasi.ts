@@ -5,11 +5,19 @@ export interface IKuotaBulanan {
   kuota: number;
 }
 
+export interface ISubBagianFormasi {
+  kode: string;
+  title: string;
+  kuota: number;
+  kuotaBulanan?: IKuotaBulanan[];
+}
+
 export interface IFormasi extends Document {
   title: string;
   divisi: string;
   kuota: number;
   kuotaBulanan?: IKuotaBulanan[];
+  subBagian?: ISubBagianFormasi[];
   jurusan: string[];
   kode: string; // Identifikasi unik untuk fungsi
   isActive: boolean;
@@ -30,6 +38,32 @@ const KuotaBulananSchema = new Schema<IKuotaBulanan>(
   { _id: false },
 );
 
+const SubBagianSchema = new Schema<ISubBagianFormasi>(
+  {
+    kode: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    title: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    kuota: {
+      type: Number,
+      required: true,
+      min: 0,
+      default: 3,
+    },
+    kuotaBulanan: {
+      type: [KuotaBulananSchema],
+      default: [],
+    },
+  },
+  { _id: false },
+);
+
 const FormasiSchema = new Schema<IFormasi>(
   {
     title: {
@@ -44,6 +78,10 @@ const FormasiSchema = new Schema<IFormasi>(
     },
     kuotaBulanan: {
       type: [KuotaBulananSchema],
+      default: [],
+    },
+    subBagian: {
+      type: [SubBagianSchema],
       default: [],
     },
     jurusan: {

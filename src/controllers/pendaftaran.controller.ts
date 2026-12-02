@@ -12,6 +12,12 @@ import {
   ditolakMagangEmail,
 } from "../utils/statusMagangEmail";
 import Whatsapp from "../models/Whatsapp";
+import Formasi from "../models/Formasi";
+import {
+  getEffectiveKuotaForMonth,
+  overlapsMonth,
+  toIsoDateOnly,
+} from "./formasiController";
 import { sendWhatsapp } from "../utils/sendWhatsapp";
 import { sendWhatsappGroup } from "../utils/whatsappClient";
 import { createNotification } from "../services/notificationService";
@@ -21,6 +27,233 @@ import { isMatchingMentorFormasi } from "../utils/formasiMentor";
 /* ================= TYPE UNTUK MULTER ================= */
 interface MulterRequest extends Request {
   file?: Express.Multer.File;
+}
+
+const getOverlappingMonths = (mulai?: string, selesai?: string): string[] => {
+  const startIso = toIsoDateOnly(mulai);
+  const endIso = toIsoDateOnly(selesai) || startIso;
+  if (!startIso || !endIso || endIso < startIso) return [];
+
+  const [sy, sm] = startIso.split("-").map(Number);
+  const [ey, em] = endIso.split("-").map(Number);
+  const months: string[] = [];
+  let y = sy;
+  let m = sm;
+  while (y < ey || (y === ey && m <= em)) {
+    months.push(`${y}-${String(m).padStart(2, "0")}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return months;
+};
+
+async function validateAndNormalizePesertaQuota(
+  pesertaList: Array<{
+    posisi?: string;
+    subPosisi?: string;
+    tanggalMulaiMagang?: string;
+    tanggalSelesaiMagang?: string;
+  }>,
+  options: { requireSubBagian: boolean; excludePendaftaranId?: string },
+): Promise<{
+  errorMessage: string | null;
+  normalizedSubPosisi: string[];
+}> {
+  const [formasiDocs, approvedDocs] = await Promise.all([
+    Formasi.find().lean<any[]>(),
+    Pendaftaran.find({ status: "Disetujui" }).lean<any[]>(),
+  ]);
+
+  const norm = (v?: string | null) => String(v || "").trim().toLowerCase();
+  const normalizedSubPosisi: string[] = [];
+
+  // Map kebutuhan per (formasiId, subTitleOrEmpty, monthKey)
+  const neededSubMonth = new Map<string, number>();
+  const neededParentMonth = new Map<string, number>();
+  const formasiById = new Map<string, any>();
+
+  for (let i = 0; i < pesertaList.length; i++) {
+    const p = pesertaList[i];
+    const posisiNorm = norm(p.posisi);
+    const formasi = formasiDocs.find(
+      (f) => norm(f.title) === posisiNorm || norm(f.kode) === posisiNorm,
+    );
+
+    if (!formasi) {
+      normalizedSubPosisi.push("");
+      continue;
+    }
+
+    const formasiId = String(formasi._id);
+    formasiById.set(formasiId, formasi);
+    const subList: any[] = Array.isArray(formasi.subBagian)
+      ? formasi.subBagian
+      : [];
+
+    let resolvedSubTitle = "";
+    if (subList.length > 0) {
+      const rawSub = norm(p.subPosisi);
+      if (!rawSub) {
+        if (options.requireSubBagian) {
+          return {
+            errorMessage: `Bagian / laboratorium untuk "${formasi.title}" wajib dipilih (Peserta ke-${i + 1})`,
+            normalizedSubPosisi: [],
+          };
+        }
+      } else {
+        const matchedSub = subList.find(
+          (s) => norm(s.title) === rawSub || norm(s.kode) === rawSub,
+        );
+        if (!matchedSub) {
+          return {
+            errorMessage: `Bagian "${p.subPosisi}" tidak valid untuk formasi "${formasi.title}" (Peserta ke-${i + 1})`,
+            normalizedSubPosisi: [],
+          };
+        }
+        resolvedSubTitle = matchedSub.title;
+      }
+    }
+
+    normalizedSubPosisi.push(resolvedSubTitle);
+
+    const monthKeys = getOverlappingMonths(
+      p.tanggalMulaiMagang,
+      p.tanggalSelesaiMagang,
+    );
+    for (const mk of monthKeys) {
+      const parentKey = `${formasiId}::${mk}`;
+      neededParentMonth.set(
+        parentKey,
+        (neededParentMonth.get(parentKey) || 0) + 1,
+      );
+      if (resolvedSubTitle) {
+        const subKey = `${formasiId}::${norm(resolvedSubTitle)}::${mk}`;
+        neededSubMonth.set(subKey, (neededSubMonth.get(subKey) || 0) + 1);
+      }
+    }
+  }
+
+  // Hitung kuota terisi dari pendaftaran disetujui yang sudah ada
+  const existingSubCount = (
+    formasiTitle: string,
+    subTitle: string,
+    monthKey: string,
+  ): number => {
+    let count = 0;
+    for (const doc of approvedDocs) {
+      if (
+        options.excludePendaftaranId &&
+        String(doc._id) === options.excludePendaftaranId
+      ) {
+        continue;
+      }
+      for (const ps of doc.peserta || []) {
+        if (ps.statusMagang === "Tidak Magang") continue;
+        if (norm(ps.posisi) !== norm(formasiTitle)) continue;
+        if (norm(ps.subPosisi) !== norm(subTitle)) continue;
+        if (
+          overlapsMonth(ps.tanggalMulaiMagang, ps.tanggalSelesaiMagang, monthKey)
+        ) {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  };
+
+  const existingParentCount = (
+    formasiTitle: string,
+    monthKey: string,
+  ): number => {
+    let count = 0;
+    for (const doc of approvedDocs) {
+      if (
+        options.excludePendaftaranId &&
+        String(doc._id) === options.excludePendaftaranId
+      ) {
+        continue;
+      }
+      for (const ps of doc.peserta || []) {
+        if (ps.statusMagang === "Tidak Magang") continue;
+        if (norm(ps.posisi) !== norm(formasiTitle)) continue;
+        if (
+          overlapsMonth(ps.tanggalMulaiMagang, ps.tanggalSelesaiMagang, monthKey)
+        ) {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  };
+
+  // Cek per sub-bagian terlebih dahulu
+  for (const [key, needed] of neededSubMonth.entries()) {
+    const [formasiId, subNorm, monthKey] = key.split("::");
+    const formasi = formasiById.get(formasiId);
+    if (!formasi) continue;
+    const sub = (formasi.subBagian || []).find(
+      (s: any) => norm(s.title) === subNorm,
+    );
+    if (!sub) continue;
+
+    const kuotaBulan = getEffectiveKuotaForMonth(
+      sub.kuota ?? 3,
+      sub.kuotaBulanan,
+      monthKey,
+    );
+    const terisi = existingSubCount(formasi.title, sub.title, monthKey);
+    const sisa = Math.max(0, kuotaBulan - terisi);
+
+    if (sisa < needed) {
+      return {
+        errorMessage: `Kuota bagian "${sub.title}" (${formasi.title}) pada bulan ${monthKey} tidak mencukupi (tersisa ${sisa} dari ${kuotaBulan}, dibutuhkan ${needed}).`,
+        normalizedSubPosisi: [],
+      };
+    }
+  }
+
+  // Cek total kuota formasi induk (termasuk peserta lama yang belum memiliki subPosisi)
+  for (const [key, needed] of neededParentMonth.entries()) {
+    const [formasiId, monthKey] = key.split("::");
+    const formasi = formasiById.get(formasiId);
+    if (!formasi) continue;
+
+    const subList: any[] = Array.isArray(formasi.subBagian)
+      ? formasi.subBagian
+      : [];
+    const kuotaBulan =
+      subList.length > 0
+        ? subList.reduce(
+            (sum, s) =>
+              sum +
+              getEffectiveKuotaForMonth(
+                s.kuota ?? 3,
+                s.kuotaBulanan,
+                monthKey,
+              ),
+            0,
+          )
+        : getEffectiveKuotaForMonth(
+            formasi.kuota ?? 0,
+            formasi.kuotaBulanan,
+            monthKey,
+          );
+
+    const terisi = existingParentCount(formasi.title, monthKey);
+    const sisa = Math.max(0, kuotaBulan - terisi);
+
+    if (sisa < needed) {
+      return {
+        errorMessage: `Kuota formasi "${formasi.title}" pada bulan ${monthKey} tidak mencukupi (tersisa ${sisa} dari ${kuotaBulan}, dibutuhkan ${needed}).`,
+        normalizedSubPosisi: [],
+      };
+    }
+  }
+
+  return { errorMessage: null, normalizedSubPosisi };
 }
 
 /* =========================
@@ -58,6 +291,15 @@ export const createPendaftaran = async (req: Request, res: Response) => {
     }
 
     /* ===== NORMALISASI + VALIDASI PESERTA ===== */
+    const quotaCheck = await validateAndNormalizePesertaQuota(pesertaRaw, {
+      requireSubBagian: true,
+    });
+    if (quotaCheck.errorMessage) {
+      return res.status(400).json({
+        message: quotaCheck.errorMessage,
+      });
+    }
+
     const pesertaFix = pesertaRaw.map((p, i) => {
       if (
         !p.nama ||
@@ -90,6 +332,7 @@ export const createPendaftaran = async (req: Request, res: Response) => {
       return {
         nama: p.nama,
         posisi: p.posisi,
+        subPosisi: quotaCheck.normalizedSubPosisi[i] || "",
 
         jurusan: p.jurusan, // ✅ PINDAHKAN KE SINI
         kategoriMagang: resolveKategoriMagang(p.jurusan, p.kategoriMagang),
@@ -174,7 +417,7 @@ export const createPendaftaran = async (req: Request, res: Response) => {
 📧 Email : ${pesertaPertama.email}
 📱 WA : ${pesertaPertama.wa}
 
-💼 Posisi : ${pesertaPertama.posisi}
+💼 Posisi : ${pesertaPertama.posisi}${pesertaPertama.subPosisi ? ` (${pesertaPertama.subPosisi})` : ""}
 👥 Jumlah Peserta : ${jumlahFix}
 📂 Kategori : ${kategori}
 
@@ -391,6 +634,24 @@ export const updateStatus = async (req: MulterRequest, res: Response) => {
     });
 
     if (status === "Disetujui") {
+      const approvalQuotaCheck = await validateAndNormalizePesertaQuota(
+        pendaftaran.peserta.map((p: any) => ({
+          posisi: p.posisi,
+          subPosisi: p.subPosisi,
+          tanggalMulaiMagang: p.tanggalMulaiMagang,
+          tanggalSelesaiMagang: p.tanggalSelesaiMagang,
+        })),
+        {
+          requireSubBagian: false,
+          excludePendaftaranId: String(pendaftaran._id),
+        },
+      );
+      if (approvalQuotaCheck.errorMessage) {
+        return res.status(400).json({
+          message: approvalQuotaCheck.errorMessage,
+        });
+      }
+
       pendaftaran.peserta.forEach((p) => {
         const computed = computeStatusMagangByDate(
           p.tanggalMulaiMagang,

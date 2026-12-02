@@ -10,6 +10,7 @@ interface IPeserta {
   user?: mongoose.Types.ObjectId;
   nama: string;
   posisi: string;
+  subPosisi?: string;
   jurusan: string;
   kategoriMagang?: "PKPA" | "Reguler";
   asal: IAsal;
@@ -26,6 +27,8 @@ interface IPeserta {
   alamatLengkap: string;
   email: string;
   wa: string;
+  nim?: string;
+  nisn?: string;
   statusMagang?:
     | "Menunggu"
     | "Belum Waktu Magang" // ✅ TAMBAH INI
@@ -56,6 +59,11 @@ const PesertaSchema = new Schema<IPeserta>(
     },
     nama: String,
     posisi: String,
+    subPosisi: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     jurusan: String,
     kategoriMagang: {
       type: String,
@@ -83,6 +91,16 @@ const PesertaSchema = new Schema<IPeserta>(
     alamatLengkap: String,
     email: String,
     wa: String,
+    nim: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    nisn: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     statusMagang: {
       type: String,
       enum: [

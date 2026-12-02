@@ -17,11 +17,23 @@ const formasiData = [
   {
     title: "Fungsi Pengujian",
     divisi: "Tata Usaha",
-    kuotaTotal: 5,
-    kuotaTersedia: 5,
-    kuotaTerisi: 0,
-    jurusan: "Kimia, Fisika, dan lain-lain",
-    aktif: true,
+    kode: "FUNGSI-PENGUJIAN",
+    kuota: 15,
+    kuotaBulanan: [],
+    subBagian: [
+      { kode: "mikrobiologi", title: "Mikrobiologi", kuota: 3, kuotaBulanan: [] },
+      { kode: "pangan-dan-air", title: "Pangan dan Air", kuota: 3, kuotaBulanan: [] },
+      {
+        kode: "obat-tradisional-dan-suplemen-kesehatan",
+        title: "Obat Tradisional dan Suplemen Kesehatan",
+        kuota: 3,
+        kuotaBulanan: [],
+      },
+      { kode: "kosmetika", title: "Kosmetika", kuota: 3, kuotaBulanan: [] },
+      { kode: "obat", title: "Obat", kuota: 3, kuotaBulanan: [] },
+    ],
+    jurusan: ["Kimia", "Biologi", "Farmasi", "Teknologi Pangan"],
+    isActive: true,
   },
   {
     title: "Fungsi Pemeriksaan (Inspeksi dan sertifikasi)",
