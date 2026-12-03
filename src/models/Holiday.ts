@@ -4,7 +4,8 @@ export type HolidayType =
   | "libur_nasional"
   | "cuti_bersama"
   | "khusus"
-  | "hari_masuk";
+  | "hari_masuk"
+  | "wfh";
 export type HolidaySource = "auto" | "manual";
 
 export interface IHoliday extends Document {
@@ -33,7 +34,7 @@ const HolidaySchema = new Schema<IHoliday>(
     },
     type: {
       type: String,
-      enum: ["libur_nasional", "cuti_bersama", "khusus", "hari_masuk"],
+      enum: ["libur_nasional", "cuti_bersama", "khusus", "hari_masuk", "wfh"],
       default: "khusus",
     },
     originalType: {

@@ -410,7 +410,11 @@ export const getTodayAbsensi = async (req: any, res: Response) => {
       hasLogbookToday: Boolean(logbookExists),
       isHoliday: holidayStatus.isHoliday,
       isWorkdayOverride: Boolean(holidayStatus.isWorkdayOverride),
+      isWfhDay: Boolean(holidayStatus.isWfhDay),
       holidayReason: holidayStatus.reason || null,
+      wfhReason: holidayStatus.isWfhDay
+        ? holidayStatus.reason || "Hari Kerja WFH"
+        : null,
       tolerance: activeTolerance
         ? {
             date: (activeTolerance as any).date,

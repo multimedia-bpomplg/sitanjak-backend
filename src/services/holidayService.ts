@@ -318,11 +318,13 @@ export async function ensureDefaultHolidaysSeeded(
 
 /**
  * Mengecek apakah tanggal `YYYY-MM-DD` (WIB) merupakan akhir pekan atau hari libur terdaftar,
- * dengan memperhatikan override hari kerja (`type: "hari_masuk"`) yang dibuka Admin/Superadmin.
+ * dengan memperhatikan override hari kerja (`type: "hari_masuk"`) maupun jadwal WFH (`type: "wfh"`)
+ * yang diatur Admin/Superadmin.
  */
 export async function isHolidayWib(dateIso: string): Promise<{
   isHoliday: boolean;
   isWorkdayOverride?: boolean;
+  isWfhDay?: boolean;
   reason?: string;
 }> {
   const targetYear = Number(dateIso.slice(0, 4));
@@ -330,61 +332,90 @@ export async function isHolidayWib(dateIso: string): Promise<{
     Number.isInteger(targetYear) ? targetYear : undefined,
   );
 
-  // Prioritaskan catatan database terlebih dahulu (termasuk override hari masuk)
+  let isWeekend = false;
+  let weekendLabel = "";
+  const [y, m, d] = dateIso.split("-").map(Number);
+  if (y && m && d) {
+    const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    if (dayOfWeek === 0 || dayOfWeek === 6) {
+      isWeekend = true;
+      weekendLabel = dayOfWeek === 0 ? "Hari Minggu" : "Hari Sabtu";
+    }
+  }
+
+  // Prioritaskan catatan database terlebih dahulu (termasuk override hari masuk & WFH)
   const holidayDoc: any = await Holiday.findOne({ date: dateIso }).lean();
   if (holidayDoc) {
     if (holidayDoc.type === "hari_masuk") {
       return {
         isHoliday: false,
         isWorkdayOverride: true,
+        isWfhDay: false,
         reason: holidayDoc.name || "Hari Kerja Khusus (Tetap Masuk)",
+      };
+    }
+    if (holidayDoc.type === "wfh") {
+      return {
+        isHoliday: false,
+        isWorkdayOverride: Boolean(holidayDoc.originalType) || isWeekend,
+        isWfhDay: true,
+        reason: holidayDoc.name || "Hari Kerja WFH",
       };
     }
     return {
       isHoliday: true,
       isWorkdayOverride: false,
+      isWfhDay: false,
       reason: holidayDoc.name || "Hari Libur Nasional",
     };
   }
 
-  const [y, m, d] = dateIso.split("-").map(Number);
-  if (y && m && d) {
-    const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-    if (dayOfWeek === 0 || dayOfWeek === 6) {
-      return {
-        isHoliday: true,
-        isWorkdayOverride: false,
-        reason: dayOfWeek === 0 ? "Hari Minggu" : "Hari Sabtu",
-      };
-    }
+  if (isWeekend) {
+    return {
+      isHoliday: true,
+      isWorkdayOverride: false,
+      isWfhDay: false,
+      reason: weekendLabel,
+    };
   }
 
-  return { isHoliday: false, isWorkdayOverride: false };
+  return { isHoliday: false, isWorkdayOverride: false, isWfhDay: false };
 }
 
 /**
- * Mengambil seluruh tanggal hari libur aktif (`holidayDates`) serta tanggal
- * pengecualian tetap masuk (`overrideWorkdays`) dalam format YYYY-MM-DD dari database.
+ * Mengambil seluruh tanggal hari libur aktif (`holidayDates`), tanggal
+ * pengecualian tetap masuk (`overrideWorkdays`), serta tanggal kerja WFH (`wfhDates`)
+ * dalam format YYYY-MM-DD dari database.
  */
 export async function getHolidayConfigSets(): Promise<{
   holidayDates: Set<string>;
   overrideWorkdays: Set<string>;
+  wfhDates: Set<string>;
 }> {
   await ensureDefaultHolidaysSeeded();
-  const docs = await Holiday.find().select("date type").lean();
+  const docs = await Holiday.find().select("date type originalType").lean();
   const holidayDates = new Set<string>();
   const overrideWorkdays = new Set<string>();
+  const wfhDates = new Set<string>();
 
   for (const doc of docs as any[]) {
     if (!doc?.date) continue;
     const iso = String(doc.date).trim();
     if (doc.type === "hari_masuk") {
       overrideWorkdays.add(iso);
+    } else if (doc.type === "wfh") {
+      wfhDates.add(iso);
+      const [y, m, d] = iso.split("-").map(Number);
+      const dayOfWeek =
+        y && m && d ? new Date(Date.UTC(y, m - 1, d)).getUTCDay() : -1;
+      if (doc.originalType || dayOfWeek === 0 || dayOfWeek === 6) {
+        overrideWorkdays.add(iso);
+      }
     } else {
       holidayDates.add(iso);
     }
   }
-  return { holidayDates, overrideWorkdays };
+  return { holidayDates, overrideWorkdays, wfhDates };
 }
 
 /**
