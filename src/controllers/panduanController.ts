@@ -38,6 +38,48 @@ function removeDiskFile(fileName?: string | null) {
   }
 }
 
+function removeDiskVideoFile(fileName?: string | null) {
+  if (!fileName) return;
+  const fullPath = path.join(process.cwd(), "uploads", "panduan-video", fileName);
+  try {
+    if (fs.existsSync(fullPath)) {
+      fs.unlinkSync(fullPath);
+    }
+  } catch (err) {
+    console.warn("[PANDUAN VIDEO CLEANUP WARN]", err);
+  }
+}
+
+function serializePanduanDoc(doc: any) {
+  if (!doc) return null;
+  const hasPdf = Boolean(doc.fileName);
+  const resolvedVideoUrl =
+    doc.videoType === "upload" && doc.videoFileName
+      ? `/uploads/panduan-video/${doc.videoFileName}`
+      : doc.videoUrl || "";
+  const hasVideo = Boolean(resolvedVideoUrl);
+
+  if (!hasPdf && !hasVideo) return null;
+
+  return {
+    target: doc.target,
+    title: doc.title,
+    fileName: doc.fileName || "",
+    originalName: doc.originalName || "",
+    fileSize: doc.fileSize || 0,
+    fileUrl: hasPdf ? `/uploads/panduan/${doc.fileName}` : "",
+    videoType: hasVideo ? doc.videoType || (doc.videoFileName ? "upload" : "url") : null,
+    videoUrl: resolvedVideoUrl,
+    videoTitle: doc.videoTitle || "",
+    videoFileName: doc.videoFileName || "",
+    videoOriginalName: doc.videoOriginalName || "",
+    videoFileSize: doc.videoFileSize || 0,
+    uploadedBy: doc.uploadedBy || null,
+    updatedAt: doc.updatedAt,
+    createdAt: doc.createdAt,
+  };
+}
+
 /* ================= GET ALL PANDUAN ================= */
 export const getAllPanduan = async (_req: Request, res: Response) => {
   try {
@@ -54,29 +96,13 @@ export const getAllPanduan = async (_req: Request, res: Response) => {
       "format-laporan-pkpa": null,
     };
 
-    for (const doc of docs as Array<{
-      target?: string;
-      title?: string;
-      fileName?: string;
-      originalName?: string;
-      fileSize?: number;
-      uploadedBy?: unknown;
-      updatedAt?: Date;
-      createdAt?: Date;
-    }>) {
+    for (const doc of docs as any[]) {
       const targetKey = String(doc.target || "");
-      if (isValidTarget(targetKey) && doc.fileName) {
-        byTarget[targetKey] = {
-          target: targetKey,
-          title: doc.title,
-          fileName: doc.fileName,
-          originalName: doc.originalName,
-          fileSize: doc.fileSize,
-          fileUrl: `/uploads/panduan/${doc.fileName}`,
-          uploadedBy: doc.uploadedBy || null,
-          updatedAt: doc.updatedAt,
-          createdAt: doc.createdAt,
-        };
+      if (isValidTarget(targetKey)) {
+        const serialized = serializePanduanDoc(doc);
+        if (serialized) {
+          byTarget[targetKey] = serialized;
+        }
       }
     }
 
@@ -96,29 +122,12 @@ export const getAllPanduan = async (_req: Request, res: Response) => {
 /* ================= GET PUBLIC PANDUAN (LANDING PAGE) ================= */
 export const getPublicPanduan = async (_req: Request, res: Response) => {
   try {
-    const doc = (await Panduan.findOne({ target: "pendaftaran" }).lean()) as {
-      target?: string;
-      title?: string;
-      fileName?: string;
-      originalName?: string;
-      fileSize?: number;
-      updatedAt?: Date;
-    } | null;
+    const doc = await Panduan.findOne({ target: "pendaftaran" }).lean();
 
     return res.json({
       success: true,
       data: {
-        pendaftaran: doc?.fileName
-          ? {
-              target: "pendaftaran",
-              title: doc.title,
-              fileName: doc.fileName,
-              originalName: doc.originalName,
-              fileSize: doc.fileSize,
-              fileUrl: `/uploads/panduan/${doc.fileName}`,
-              updatedAt: doc.updatedAt,
-            }
-          : null,
+        pendaftaran: serializePanduanDoc(doc),
       },
     });
   } catch (error) {
@@ -173,12 +182,14 @@ export const uploadPanduanByTarget = async (
     const updated = await Panduan.findOneAndUpdate(
       { target: rawTarget },
       {
-        target: rawTarget,
-        title,
-        fileName: req.file.filename,
-        originalName: req.file.originalname,
-        fileSize: req.file.size,
-        uploadedBy: req.user?.id || null,
+        $set: {
+          target: rawTarget,
+          title,
+          fileName: req.file.filename,
+          originalName: req.file.originalname,
+          fileSize: req.file.size,
+          uploadedBy: req.user?.id || null,
+        },
       },
       { new: true, upsert: true, setDefaultsOnInsert: true },
     ).populate("uploadedBy", "name email");
@@ -190,17 +201,7 @@ export const uploadPanduanByTarget = async (
     return res.json({
       success: true,
       message: `Panduan ${rawTarget} berhasil diperbarui`,
-      data: {
-        target: updated.target,
-        title: updated.title,
-        fileName: updated.fileName,
-        originalName: updated.originalName,
-        fileSize: updated.fileSize,
-        fileUrl: `/uploads/panduan/${updated.fileName}`,
-        uploadedBy: updated.uploadedBy || null,
-        updatedAt: updated.updatedAt,
-        createdAt: updated.createdAt,
-      },
+      data: serializePanduanDoc(updated),
     });
   } catch (error) {
     if (req.file?.filename) removeDiskFile(req.file.filename);
@@ -238,7 +239,7 @@ export const deletePanduanByTarget = async (
     }
 
     const existing = await Panduan.findOne({ target: rawTarget });
-    if (!existing) {
+    if (!existing || !existing.fileName) {
       return res.status(404).json({
         success: false,
         message: `File panduan ${rawTarget} belum diunggah`,
@@ -246,18 +247,206 @@ export const deletePanduanByTarget = async (
     }
 
     const fileNameToDelete = existing.fileName;
-    await Panduan.deleteOne({ _id: existing._id });
+    const hasVideo = Boolean(existing.videoUrl || existing.videoFileName);
+
+    if (hasVideo) {
+      await Panduan.updateOne(
+        { _id: existing._id },
+        {
+          $set: {
+            fileName: "",
+            originalName: "",
+            fileSize: 0,
+            uploadedBy: req.user?.id || null,
+          },
+        },
+      );
+    } else {
+      await Panduan.deleteOne({ _id: existing._id });
+    }
     removeDiskFile(fileNameToDelete);
 
     return res.json({
       success: true,
-      message: `Panduan ${rawTarget} berhasil dihapus dan dikembalikan ke default`,
+      message: `File PDF panduan ${rawTarget} berhasil dihapus`,
     });
   } catch (error) {
     console.error("[DELETE PANDUAN ERROR]", error);
     return res.status(500).json({
       success: false,
       message: "Gagal menghapus file panduan",
+    });
+  }
+};
+
+/* ================= UPSERT VIDEO PANDUAN ================= */
+export const upsertPanduanVideoByTarget = async (
+  req: AuthRequest,
+  res: Response,
+) => {
+  try {
+    const rawTarget = String(req.params.target || "").toLowerCase();
+    if (!isValidTarget(rawTarget)) {
+      if (req.file?.filename) removeDiskVideoFile(req.file.filename);
+      return res.status(400).json({
+        success: false,
+        message: "Target panduan tidak valid",
+      });
+    }
+
+    if (
+      rawTarget === "admin" &&
+      !(Array.isArray(req.user?.roles) && req.user.roles.includes("superadmin"))
+    ) {
+      if (req.file?.filename) removeDiskVideoFile(req.file.filename);
+      return res.status(403).json({
+        success: false,
+        message: "Hanya Superadmin yang dapat mengelola panduan Admin",
+      });
+    }
+
+    const existing = await Panduan.findOne({ target: rawTarget });
+    const oldVideoFile = existing?.videoFileName;
+    const videoTitle = String(req.body?.videoTitle || "").trim();
+
+    if (req.file) {
+      const updated = await Panduan.findOneAndUpdate(
+        { target: rawTarget },
+        {
+          $set: {
+            target: rawTarget,
+            title: existing?.title || DEFAULT_TITLES[rawTarget],
+            videoType: "upload",
+            videoUrl: "",
+            videoTitle: videoTitle || req.file.originalname,
+            videoFileName: req.file.filename,
+            videoOriginalName: req.file.originalname,
+            videoFileSize: req.file.size,
+            uploadedBy: req.user?.id || null,
+          },
+        },
+        { new: true, upsert: true, setDefaultsOnInsert: true },
+      ).populate("uploadedBy", "name email");
+
+      if (oldVideoFile && oldVideoFile !== req.file.filename) {
+        removeDiskVideoFile(oldVideoFile);
+      }
+
+      return res.json({
+        success: true,
+        message: "Video panduan berhasil diunggah",
+        data: serializePanduanDoc(updated),
+      });
+    }
+
+    const rawUrl = String(req.body?.videoUrl || "").trim();
+    if (!rawUrl || !/^https?:\/\/.+/i.test(rawUrl)) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Masukkan URL video yang valid (diawali http:// atau https://) atau unggah file video",
+      });
+    }
+
+    const updated = await Panduan.findOneAndUpdate(
+      { target: rawTarget },
+      {
+        $set: {
+          target: rawTarget,
+          title: existing?.title || DEFAULT_TITLES[rawTarget],
+          videoType: "url",
+          videoUrl: rawUrl,
+          videoTitle: videoTitle || "Video Tutorial Pendaftaran Magang",
+          videoFileName: "",
+          videoOriginalName: "",
+          videoFileSize: 0,
+          uploadedBy: req.user?.id || null,
+        },
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    ).populate("uploadedBy", "name email");
+
+    if (oldVideoFile) {
+      removeDiskVideoFile(oldVideoFile);
+    }
+
+    return res.json({
+      success: true,
+      message: "Tautan video panduan berhasil disimpan",
+      data: serializePanduanDoc(updated),
+    });
+  } catch (error) {
+    if (req.file?.filename) removeDiskVideoFile(req.file.filename);
+    console.error("[UPSERT PANDUAN VIDEO ERROR]", error);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal menyimpan video panduan",
+    });
+  }
+};
+
+/* ================= DELETE VIDEO PANDUAN ================= */
+export const deletePanduanVideoByTarget = async (
+  req: AuthRequest,
+  res: Response,
+) => {
+  try {
+    const rawTarget = String(req.params.target || "").toLowerCase();
+    if (!isValidTarget(rawTarget)) {
+      return res.status(400).json({
+        success: false,
+        message: "Target panduan tidak valid",
+      });
+    }
+
+    if (
+      rawTarget === "admin" &&
+      !(Array.isArray(req.user?.roles) && req.user.roles.includes("superadmin"))
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Hanya Superadmin yang dapat menghapus panduan Admin",
+      });
+    }
+
+    const existing = await Panduan.findOne({ target: rawTarget });
+    if (!existing || (!existing.videoUrl && !existing.videoFileName)) {
+      return res.status(404).json({
+        success: false,
+        message: "Video panduan belum diatur",
+      });
+    }
+
+    const oldVideoFile = existing.videoFileName;
+    if (existing.fileName) {
+      await Panduan.updateOne(
+        { _id: existing._id },
+        {
+          $set: {
+            videoType: null,
+            videoUrl: "",
+            videoTitle: "",
+            videoFileName: "",
+            videoOriginalName: "",
+            videoFileSize: 0,
+            uploadedBy: req.user?.id || null,
+          },
+        },
+      );
+    } else {
+      await Panduan.deleteOne({ _id: existing._id });
+    }
+    removeDiskVideoFile(oldVideoFile);
+
+    return res.json({
+      success: true,
+      message: "Video panduan berhasil dihapus",
+    });
+  } catch (error) {
+    console.error("[DELETE PANDUAN VIDEO ERROR]", error);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal menghapus video panduan",
     });
   }
 };

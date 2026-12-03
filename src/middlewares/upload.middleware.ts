@@ -255,6 +255,46 @@ export const uploadPanduan = multer({
   limits: { fileSize: 10 * 1024 * 1024 }, // Maksimal 10MB
 });
 
+/* ================= STORAGE VIDEO PANDUAN ================= */
+const storagePanduanVideo = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    const dir = "uploads/panduan-video";
+    ensureDir(dir);
+    cb(null, dir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase() || ".mp4";
+    const rawTarget = String(req.params?.target || "").toLowerCase();
+    const safeTarget = [
+      "peserta",
+      "mentor",
+      "admin",
+      "pendaftaran",
+    ].includes(rawTarget)
+      ? rawTarget
+      : "pendaftaran";
+    const filename = `panduan-video-${safeTarget}-${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+    cb(null, filename);
+  },
+});
+
+const panduanVideoFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
+  const allowedMimes = ["video/mp4", "video/webm", "video/quicktime"];
+  const ext = path.extname(file.originalname).toLowerCase();
+  const allowedExts = [".mp4", ".webm", ".mov"];
+  if (allowedMimes.includes(file.mimetype) || allowedExts.includes(ext)) {
+    cb(null, true);
+  } else {
+    cb(new Error("Format video harus MP4, WebM, atau MOV"));
+  }
+};
+
+export const uploadPanduanVideo = multer({
+  storage: storagePanduanVideo,
+  fileFilter: panduanVideoFilter,
+  limits: { fileSize: 100 * 1024 * 1024 }, // Maksimal 100MB
+});
+
 /* ================= STORAGE HERO LANDING IMAGE ================= */
 const storageHeroImage = multer.diskStorage({
   destination: (_req, _file, cb) => {

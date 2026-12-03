@@ -8,12 +8,20 @@ export type PanduanTarget =
   | "format-laporan-reguler"
   | "format-laporan-pkpa";
 
+export type PanduanVideoType = "url" | "upload";
+
 export interface IPanduan extends Document {
   target: PanduanTarget;
   title: string;
   fileName: string;
   originalName: string;
   fileSize: number;
+  videoType?: PanduanVideoType | null;
+  videoUrl?: string;
+  videoTitle?: string;
+  videoFileName?: string;
+  videoOriginalName?: string;
+  videoFileSize?: number;
   uploadedBy?: Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
@@ -42,13 +50,40 @@ const PanduanSchema = new Schema<IPanduan>(
     },
     fileName: {
       type: String,
-      required: true,
+      default: "",
     },
     originalName: {
       type: String,
-      required: true,
+      default: "",
     },
     fileSize: {
+      type: Number,
+      default: 0,
+    },
+    videoType: {
+      type: String,
+      enum: ["url", "upload"],
+      default: null,
+    },
+    videoUrl: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    videoTitle: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    videoFileName: {
+      type: String,
+      default: "",
+    },
+    videoOriginalName: {
+      type: String,
+      default: "",
+    },
+    videoFileSize: {
       type: Number,
       default: 0,
     },
