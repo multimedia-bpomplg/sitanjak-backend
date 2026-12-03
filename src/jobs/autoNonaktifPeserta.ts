@@ -30,9 +30,9 @@ export async function runAutoNonaktifPeserta() {
           const diffDays = diffTime / (1000 * 60 * 60 * 24);
 
           /*
-          jika lebih dari 7 hari
+          jika lebih dari 10 hari
           */
-          if (diffDays >= 7 && peserta.email) {
+          if (diffDays >= 10 && peserta.email) {
             const cleanEmail = peserta.email.trim();
             const updatedUser = await User.findOneAndUpdate(
               {
