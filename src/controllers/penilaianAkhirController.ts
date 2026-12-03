@@ -10,6 +10,7 @@ import {
   getPenilaianAkhirSchedule,
 } from "../utils/absensiScoring";
 import { createNotification } from "../services/notificationService";
+import { resolveManageScope } from "../utils/roleScope";
 import { getHolidayConfigSets } from "../services/holidayService";
 
 /* ================= HELPERS ================= */
@@ -166,9 +167,14 @@ export const getMyPenilaianAkhir = async (req: any, res: Response) => {
 export const getMentorPenilaianList = async (req: any, res: Response) => {
   try {
     const currentUserId = String(req.user.id);
-    const roles = getRoleNames(req.user);
-    const isAdminOrSuperadmin =
-      roles.includes("admin") || roles.includes("superadmin");
+    const { isAdminOrSuperadmin, unauthorizedMentorScope } = resolveManageScope(
+      req.user,
+      req.query?.scope,
+    );
+
+    if (unauthorizedMentorScope) {
+      return res.status(403).json({ message: "Akses mentor diperlukan." });
+    }
 
     const pendaftaranFilter: any = { status: "Disetujui" };
     if (!isAdminOrSuperadmin) {

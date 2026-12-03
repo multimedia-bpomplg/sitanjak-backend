@@ -16,6 +16,7 @@ import {
   getHolidayConfigSets,
   isHolidayWib,
 } from "../services/holidayService";
+import { resolveManageScope } from "../utils/roleScope";
 
 /* ================= CONSTANTS ================= */
 
@@ -993,16 +994,20 @@ type PesertaMeta = {
   statusMagang?: string;
 };
 
-async function getAuthorizedPesertaScope(reqUser: {
-  id: string;
-  roles: string[];
-}) {
-  const isAdminOrSuper =
-    reqUser.roles.includes("admin") || reqUser.roles.includes("superadmin");
-  const isMentorOnly = !isAdminOrSuper && reqUser.roles.includes("mentor");
+async function getAuthorizedPesertaScope(
+  reqUser: {
+    id: string;
+    roles: string[];
+  },
+  requestedScope?: unknown,
+) {
+  const { isAdminOrSuperadmin, isMentorOnly } = resolveManageScope(
+    reqUser,
+    requestedScope,
+  );
 
   const query: any = { status: "Disetujui" };
-  if (isMentorOnly) {
+  if (!isAdminOrSuperadmin) {
     query["peserta.mentor"] = reqUser.id;
   }
 
@@ -1098,7 +1103,12 @@ function buildAbsensiFilterQuery(
 // GET /api/absensi/manage/list
 export const getManageAbsensiList = async (req: any, res: Response) => {
   try {
-    const scope = await getAuthorizedPesertaScope(req.user);
+    const scopeCheck = resolveManageScope(req.user, req.query?.scope);
+    if (scopeCheck.unauthorizedMentorScope) {
+      return res.status(403).json({ message: "Akses mentor diperlukan." });
+    }
+
+    const scope = await getAuthorizedPesertaScope(req.user, req.query?.scope);
     const mongoQuery = buildAbsensiFilterQuery(scope, req.query);
 
     if (!mongoQuery) {
@@ -1392,7 +1402,12 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
 // GET /api/absensi/manage/rekap-peserta
 export const getManageRekapPeserta = async (req: any, res: Response) => {
   try {
-    const scope = await getAuthorizedPesertaScope(req.user);
+    const scopeCheck = resolveManageScope(req.user, req.query?.scope);
+    if (scopeCheck.unauthorizedMentorScope) {
+      return res.status(403).json({ message: "Akses mentor diperlukan." });
+    }
+
+    const scope = await getAuthorizedPesertaScope(req.user, req.query?.scope);
     const mongoQuery = buildAbsensiFilterQuery(scope, req.query);
 
     const searchQ = String(req.query.search || "")
@@ -1723,7 +1738,7 @@ export const koreksiAbsensi = async (req: any, res: Response) => {
       return res.status(404).json({ message: "Data absensi tidak ditemukan" });
     }
 
-    const scope = await getAuthorizedPesertaScope(req.user);
+    const scope = await getAuthorizedPesertaScope(req.user, "mentor");
     if (scope.isMentorOnly) {
       const uId = record.user?.toString();
       const emailLower = (record.email || "").toLowerCase();
