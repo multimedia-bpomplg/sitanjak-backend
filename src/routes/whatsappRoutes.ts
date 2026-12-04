@@ -1,10 +1,42 @@
 import { Router } from "express";
 import { WhatsappController } from "../controllers/WhatsappController";
+import {
+  getFloatingWhatsapp,
+  upsertFloatingWhatsapp,
+  toggleFloatingWhatsapp,
+  deleteFloatingWhatsapp,
+} from "../controllers/whatsappFloatController";
 import { authMiddleware } from "../middlewares/auth.middleware";
 import { roleMiddleware } from "../middlewares/role.middleware";
 
 const router = Router();
 const whatsappController = new WhatsappController();
+
+// =============================
+// Floating WhatsApp Bantuan (Landing Page)
+// =============================
+router.get("/floating", getFloatingWhatsapp);
+
+router.put(
+  "/floating",
+  authMiddleware,
+  roleMiddleware(["superadmin", "admin"]),
+  upsertFloatingWhatsapp,
+);
+
+router.patch(
+  "/floating/toggle",
+  authMiddleware,
+  roleMiddleware(["superadmin", "admin"]),
+  toggleFloatingWhatsapp,
+);
+
+router.delete(
+  "/floating",
+  authMiddleware,
+  roleMiddleware(["superadmin", "admin"]),
+  deleteFloatingWhatsapp,
+);
 
 // Public route - tidak perlu auth
 router.get("/active", (req, res) =>
