@@ -11,6 +11,10 @@ import {
 } from "../utils/absensiScoring";
 import { createNotification } from "../services/notificationService";
 import { resolveManageScope } from "../utils/roleScope";
+import {
+  isFungsiPengujianPosisi,
+  normalizePengujianSubBagian,
+} from "../utils/pengujianScope";
 import { getHolidayConfigSets } from "../services/holidayService";
 
 /* ================= HELPERS ================= */
@@ -167,17 +171,24 @@ export const getMyPenilaianAkhir = async (req: any, res: Response) => {
 export const getMentorPenilaianList = async (req: any, res: Response) => {
   try {
     const currentUserId = String(req.user.id);
-    const { isAdminOrSuperadmin, unauthorizedMentorScope } = resolveManageScope(
-      req.user,
-      req.query?.scope,
-    );
+    const {
+      isAdminOrSuperadmin,
+      isAdminPengujianOnly,
+      unauthorizedMentorScope,
+      unauthorizedPengujianScope,
+    } = resolveManageScope(req.user, req.query?.scope);
 
     if (unauthorizedMentorScope) {
       return res.status(403).json({ message: "Akses mentor diperlukan." });
     }
+    if (unauthorizedPengujianScope) {
+      return res
+        .status(403)
+        .json({ message: "Akses Admin Pengujian diperlukan." });
+    }
 
     const pendaftaranFilter: any = { status: "Disetujui" };
-    if (!isAdminOrSuperadmin) {
+    if (!isAdminOrSuperadmin && !isAdminPengujianOnly) {
       pendaftaranFilter["peserta.mentor"] = currentUserId;
     }
 
@@ -191,6 +202,7 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
       nama: string;
       email: string;
       posisi: string;
+      subPosisi: string;
       jurusan: string;
       asal: { jenis: string; nama: string } | null;
       tanggalMulaiMagang: string;
@@ -206,7 +218,9 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
     for (const pend of pendaftaranList as any[]) {
       const pesertaEntries = [...(pend.peserta || [])].reverse();
       for (const ps of pesertaEntries) {
-        if (!isAdminOrSuperadmin) {
+        if (isAdminPengujianOnly) {
+          if (!isFungsiPengujianPosisi(ps.posisi)) continue;
+        } else if (!isAdminOrSuperadmin) {
           const psMentorId = ps.mentor?._id
             ? ps.mentor._id.toString()
             : ps.mentor?.toString();
@@ -222,6 +236,7 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
           nama: ps.nama || "Peserta Magang",
           email: emailLower,
           posisi: ps.posisi || "-",
+          subPosisi: normalizePengujianSubBagian(ps.subPosisi),
           jurusan: ps.jurusan || "-",
           asal: ps.asal
             ? {

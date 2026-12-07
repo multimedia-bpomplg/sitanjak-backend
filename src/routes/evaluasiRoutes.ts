@@ -20,7 +20,7 @@ router.put("/me", authMiddleware, upsertMyEvaluasi);
 router.get(
   "/manage",
   authMiddleware,
-  roleMiddleware(["mentor", "admin", "superadmin"]),
+  roleMiddleware(["mentor", "admin", "admin_pengujian", "superadmin"]),
   getManageEvaluasiList,
 );
 // Hanya Mentor pembimbing yang dapat menyetujui atau meminta revisi

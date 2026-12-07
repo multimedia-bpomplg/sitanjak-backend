@@ -6,7 +6,7 @@ import Role from "../models/Role";
 const run = async () => {
   await connectDB();
 
-  const roles = ["superadmin", "admin", "mentor", "peserta"];
+  const roles = ["superadmin", "admin", "admin_pengujian", "mentor", "peserta"];
 
   for (const name of roles) {
     const exists = await Role.findOne({ name });

@@ -112,7 +112,7 @@ export const getPeserta = async (req: Request, res: Response) => {
 
     /* ================= PENDAFTARAN ================= */
 
-    const pendaftaran = await Pendaftaran.find();
+    const pendaftaran = await Pendaftaran.find().sort({ createdAt: -1 });
 
     /* ================= GABUNGKAN DATA ================= */
 
@@ -122,29 +122,41 @@ export const getPeserta = async (req: Request, res: Response) => {
       let kategoriMagang = user.kategoriMagang;
       let nim = (user as any).nim || "";
       let nisn = (user as any).nisn || "";
+      let posisi = "";
+      let subPosisi = "";
+
+      const userEmailLower = user.email?.trim().toLowerCase() || "";
+      let matchedPeserta: any = null;
+      let fallbackPeserta: any = null;
 
       for (const daftar of pendaftaran) {
         const peserta = daftar.peserta.find(
-          (p: any) =>
-            p.email?.trim().toLowerCase() ===
-            user.email?.trim().toLowerCase(),
+          (p: any) => p.email?.trim().toLowerCase() === userEmailLower,
         );
-
-        if (peserta) {
-          statusMagang = peserta.statusMagang || "Menunggu";
-          if (!jurusan && peserta.jurusan) {
-            jurusan = peserta.jurusan;
-          }
-          if (!kategoriMagang && (peserta as any).kategoriMagang) {
-            kategoriMagang = (peserta as any).kategoriMagang;
-          }
-          if (!nim && (peserta as any).nim) {
-            nim = (peserta as any).nim;
-          }
-          if (!nisn && (peserta as any).nisn) {
-            nisn = (peserta as any).nisn;
-          }
+        if (!peserta) continue;
+        if (!fallbackPeserta) fallbackPeserta = peserta;
+        if (daftar.status === "Disetujui") {
+          matchedPeserta = peserta;
           break;
+        }
+      }
+
+      const selectedPeserta = matchedPeserta || fallbackPeserta;
+      if (selectedPeserta) {
+        statusMagang = selectedPeserta.statusMagang || "Menunggu";
+        posisi = selectedPeserta.posisi || "";
+        subPosisi = selectedPeserta.subPosisi || "";
+        if (!jurusan && selectedPeserta.jurusan) {
+          jurusan = selectedPeserta.jurusan;
+        }
+        if (!kategoriMagang && selectedPeserta.kategoriMagang) {
+          kategoriMagang = selectedPeserta.kategoriMagang;
+        }
+        if (!nim && selectedPeserta.nim) {
+          nim = selectedPeserta.nim;
+        }
+        if (!nisn && selectedPeserta.nisn) {
+          nisn = selectedPeserta.nisn;
         }
       }
 
@@ -153,6 +165,8 @@ export const getPeserta = async (req: Request, res: Response) => {
         nim,
         nisn,
         jurusan,
+        posisi,
+        subPosisi,
         kategoriMagang: resolveKategoriMagang(jurusan, kategoriMagang),
         statusMagang,
       };

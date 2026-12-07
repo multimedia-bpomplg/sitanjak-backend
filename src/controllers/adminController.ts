@@ -13,13 +13,21 @@ import SertifikatMagang from "../models/SertifikatMagang";
 import { sendEmail } from "../utils/sendEmail";
 import { adminEmailTemplate } from "../utils/adminEmailTemplate";
 
-/* ================= SHARED HELPERS: ADMIN & SUPERADMIN ================= */
+/* ================= SHARED HELPERS: ADMIN, ADMIN PENGUJIAN & SUPERADMIN ================= */
+type PrivilegedRoleName = "admin" | "admin_pengujian" | "superadmin";
+
+function getPrivilegedRoleLabel(roleName: PrivilegedRoleName): string {
+  if (roleName === "superadmin") return "Superadmin";
+  if (roleName === "admin_pengujian") return "Admin Pengujian";
+  return "Admin";
+}
+
 async function createPrivilegedAccount(
   req: Request,
   res: Response,
-  roleName: "admin" | "superadmin",
+  roleName: PrivilegedRoleName,
 ) {
-  const roleLabel = roleName === "superadmin" ? "Superadmin" : "Admin";
+  const roleLabel = getPrivilegedRoleLabel(roleName);
   try {
     const rawName = String(req.body?.name || "").trim();
     const rawEmail = String(req.body?.email || "").trim().toLowerCase();
@@ -92,12 +100,17 @@ async function createPrivilegedAccount(
       ? `Akun ${roleLabel.toLowerCase()} berhasil dibuat & email terkirim`
       : `Akun ${roleLabel.toLowerCase()} berhasil dibuat, namun pengiriman email gagal`;
 
+    const summaryPayload =
+      roleName === "superadmin"
+        ? { superadmin: accountSummary }
+        : roleName === "admin_pengujian"
+          ? { adminPengujian: accountSummary }
+          : { admin: accountSummary };
+
     return res.status(201).json({
       message,
       emailSent,
-      ...(roleName === "superadmin"
-        ? { superadmin: accountSummary }
-        : { admin: accountSummary }),
+      ...summaryPayload,
     });
   } catch (error) {
     console.error(`[BUAT ${roleName.toUpperCase()} ERROR]`, error);
@@ -112,31 +125,79 @@ export const buatAdmin = async (req: Request, res: Response) => {
   return createPrivilegedAccount(req, res, "admin");
 };
 
-/* ================= GET ADMIN ================= */
-export const getAdmin = async (_req: Request, res: Response) => {
+/* ================= HELPER LIST AKUN PER ROLE ================= */
+async function listAccountsByRole(
+  res: Response,
+  roleName: PrivilegedRoleName,
+) {
+  const roleLabel = getPrivilegedRoleLabel(roleName).toLowerCase();
   try {
-    const roleAdmin = await Role.findOne({ name: "admin" });
-    if (!roleAdmin) return res.json([]);
+    const roleDoc = await Role.findOne({ name: roleName });
+    if (!roleDoc) return res.json([]);
 
-    const adminList = await User.find({
-      roles: roleAdmin._id,
+    const list = await User.find({
+      roles: roleDoc._id,
     })
       .select("name email status isSuperAccess posisiMentor nip wa roles createdAt")
       .populate("roles", "name")
+      .sort({ createdAt: -1 })
       .lean();
 
-    const formatted = adminList.map((u: any) => ({
+    const formatted = list.map((u: any) => ({
       ...u,
       roles: Array.isArray(u.roles)
         ? u.roles.map((r: any) => r?.name).filter(Boolean)
-        : ["admin"],
+        : [roleName],
     }));
 
-    res.json(formatted);
-  } catch (error) {
-    res.status(500).json({
-      message: "Gagal mengambil data admin",
+    return res.json(formatted);
+  } catch {
+    return res.status(500).json({
+      message: `Gagal mengambil data ${roleLabel}`,
     });
+  }
+}
+
+/* ================= GET ADMIN ================= */
+export const getAdmin = async (_req: Request, res: Response) => {
+  return listAccountsByRole(res, "admin");
+};
+
+/* ================= KELOLA ADMIN PENGUJIAN ================= */
+export const buatAdminPengujian = async (req: Request, res: Response) => {
+  return createPrivilegedAccount(req, res, "admin_pengujian");
+};
+
+export const getAdminPengujian = async (_req: Request, res: Response) => {
+  return listAccountsByRole(res, "admin_pengujian");
+};
+
+export const nonaktifkanAdminPengujian = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    await User.findByIdAndUpdate(req.params.id, {
+      status: "Nonaktif",
+    });
+
+    res.json({ message: "Akun admin pengujian berhasil dinonaktifkan" });
+  } catch {
+    res
+      .status(500)
+      .json({ message: "Gagal menonaktifkan akun admin pengujian" });
+  }
+};
+
+export const aktifkanAdminPengujian = async (req: Request, res: Response) => {
+  try {
+    await User.findByIdAndUpdate(req.params.id, {
+      status: "Aktif",
+    });
+
+    res.json({ message: "Akun admin pengujian berhasil diaktifkan" });
+  } catch {
+    res.status(500).json({ message: "Gagal mengaktifkan akun admin pengujian" });
   }
 };
 
@@ -199,7 +260,12 @@ export const getSuperadmin = async (_req: Request, res: Response) => {
   }
 };
 
-const INTERNAL_ROLES = ["superadmin", "admin", "mentor"] as const;
+const INTERNAL_ROLES = [
+  "superadmin",
+  "admin",
+  "admin_pengujian",
+  "mentor",
+] as const;
 type InternalRole = (typeof INTERNAL_ROLES)[number];
 
 export const updateUserInternalRoles = async (req: any, res: Response) => {
@@ -219,7 +285,8 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
 
     if (selectedRoles.length === 0) {
       return res.status(400).json({
-        message: "Minimal pilih satu peran (Superadmin, Admin, atau Mentor)",
+        message:
+          "Minimal pilih satu peran (Superadmin, Admin, Admin Pengujian, atau Mentor)",
       });
     }
 

@@ -46,14 +46,14 @@ router.post("/izin", authMiddleware, submitIzin);
 router.get(
   "/manage/list",
   authMiddleware,
-  roleMiddleware(["mentor", "admin", "superadmin"]),
+  roleMiddleware(["mentor", "admin", "admin_pengujian", "superadmin"]),
   getManageAbsensiList,
 );
 
 router.get(
   "/manage/rekap-peserta",
   authMiddleware,
-  roleMiddleware(["mentor", "admin", "superadmin"]),
+  roleMiddleware(["mentor", "admin", "admin_pengujian", "superadmin"]),
   getManageRekapPeserta,
 );
 

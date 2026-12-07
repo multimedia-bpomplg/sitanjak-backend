@@ -20,6 +20,10 @@ import {
   getAdmin,
   nonaktifkanAdmin,
   aktifkanAdmin,
+  buatAdminPengujian,
+  getAdminPengujian,
+  nonaktifkanAdminPengujian,
+  aktifkanAdminPengujian,
   setSuperAccess,
   buatSuperadmin,
   getSuperadmin,
@@ -155,6 +159,34 @@ router.patch(
   authMiddleware,
   roleMiddleware(["superadmin"]),
   aktifkanAdmin,
+);
+
+router.post(
+  "/buat-admin-pengujian",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  buatAdminPengujian,
+);
+
+router.get(
+  "/admin-pengujian",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  getAdminPengujian,
+);
+
+router.patch(
+  "/admin-pengujian/:id/nonaktif",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  nonaktifkanAdminPengujian,
+);
+
+router.patch(
+  "/admin-pengujian/:id/aktif",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  aktifkanAdminPengujian,
 );
 
 router.post(

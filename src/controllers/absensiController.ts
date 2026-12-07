@@ -17,6 +17,10 @@ import {
   isHolidayWib,
 } from "../services/holidayService";
 import { resolveManageScope } from "../utils/roleScope";
+import {
+  isFungsiPengujianPosisi,
+  normalizePengujianSubBagian,
+} from "../utils/pengujianScope";
 
 /* ================= CONSTANTS ================= */
 
@@ -990,6 +994,7 @@ type PesertaMeta = {
   nama: string;
   email: string;
   posisi: string;
+  subPosisi: string;
   institusi: string;
   mentorId?: string;
   mentorName: string;
@@ -1005,13 +1010,11 @@ async function getAuthorizedPesertaScope(
   },
   requestedScope?: unknown,
 ) {
-  const { isAdminOrSuperadmin, isMentorOnly } = resolveManageScope(
-    reqUser,
-    requestedScope,
-  );
+  const { isAdminOrSuperadmin, isAdminPengujianOnly, isMentorOnly } =
+    resolveManageScope(reqUser, requestedScope);
 
   const query: any = { status: "Disetujui" };
-  if (!isAdminOrSuperadmin) {
+  if (!isAdminOrSuperadmin && !isAdminPengujianOnly) {
     query["peserta.mentor"] = reqUser.id;
   }
 
@@ -1032,7 +1035,11 @@ async function getAuthorizedPesertaScope(
           ? ps.mentor.toString()
           : undefined;
 
-      if (isMentorOnly && mentorId !== reqUser.id) {
+      if (isAdminPengujianOnly) {
+        if (!isFungsiPengujianPosisi(ps.posisi)) {
+          continue;
+        }
+      } else if (isMentorOnly && mentorId !== reqUser.id) {
         continue;
       }
 
@@ -1044,6 +1051,7 @@ async function getAuthorizedPesertaScope(
         nama: ps.nama || "Peserta Magang",
         email: emailLower,
         posisi: ps.posisi || "-",
+        subPosisi: normalizePengujianSubBagian(ps.subPosisi),
         institusi: ps.asal?.nama || "-",
         mentorId,
         mentorName: ps.mentor?.name || "Belum Ditentukan",
@@ -1059,6 +1067,7 @@ async function getAuthorizedPesertaScope(
   }
 
   return {
+    isAdminPengujianOnly,
     isMentorOnly,
     pesertaList,
     byUserId,
@@ -1072,7 +1081,7 @@ function buildAbsensiFilterQuery(
 ) {
   const mongoQuery: any = {};
 
-  if (scope.isMentorOnly) {
+  if (scope.isMentorOnly || scope.isAdminPengujianOnly) {
     const allowedUserIds = scope.pesertaList
       .map((p) => p.userId)
       .filter((id): id is string => Boolean(id));
@@ -1086,7 +1095,7 @@ function buildAbsensiFilterQuery(
     ];
 
     if (mongoQuery.$or.length === 0) {
-      return null; // mentor has no supervised students
+      return null; // no students in authorized scope
     }
   }
 
@@ -1110,6 +1119,11 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
     const scopeCheck = resolveManageScope(req.user, req.query?.scope);
     if (scopeCheck.unauthorizedMentorScope) {
       return res.status(403).json({ message: "Akses mentor diperlukan." });
+    }
+    if (scopeCheck.unauthorizedPengujianScope) {
+      return res
+        .status(403)
+        .json({ message: "Akses Admin Pengujian diperlukan." });
     }
 
     const scope = await getAuthorizedPesertaScope(req.user, req.query?.scope);
@@ -1162,6 +1176,7 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
 
         const namaPeserta = meta?.nama || rec.user?.name || "Peserta";
         const posisi = meta?.posisi || "-";
+        const subPosisi = meta?.subPosisi || "";
         const institusi = meta?.institusi || "-";
         const mentorName = meta?.mentorName || "Belum Ditentukan";
 
@@ -1241,6 +1256,7 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
           email: emailLower,
           namaPeserta,
           posisi,
+          subPosisi,
           institusi,
           mentorName,
           attendanceMode: attendanceMode as "masuk" | "wfh" | "izin" | "tidak_absen",
@@ -1342,6 +1358,7 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
             email: ps.email,
             namaPeserta: ps.nama,
             posisi: ps.posisi,
+            subPosisi: ps.subPosisi || "",
             institusi: ps.institusi,
             mentorName: ps.mentorName,
             attendanceMode: "tidak_absen",
@@ -1410,6 +1427,11 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
     if (scopeCheck.unauthorizedMentorScope) {
       return res.status(403).json({ message: "Akses mentor diperlukan." });
     }
+    if (scopeCheck.unauthorizedPengujianScope) {
+      return res
+        .status(403)
+        .json({ message: "Akses Admin Pengujian diperlukan." });
+    }
 
     const scope = await getAuthorizedPesertaScope(req.user, req.query?.scope);
     const mongoQuery = buildAbsensiFilterQuery(scope, req.query);
@@ -1445,6 +1467,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
       namaPeserta: string;
       email: string;
       posisi: string;
+      subPosisi: string;
       institusi: string;
       mentorName: string;
       statusMagang: string;
@@ -1475,6 +1498,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
         namaPeserta: ps.nama,
         email: ps.email,
         posisi: ps.posisi,
+        subPosisi: ps.subPosisi || "",
         institusi: ps.institusi,
         mentorName: ps.mentorName,
         statusMagang: ps.statusMagang || "Sedang Magang",
@@ -1511,6 +1535,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           namaPeserta: meta?.nama || rec.user?.name || "Peserta",
           email: key,
           posisi: meta?.posisi || "-",
+          subPosisi: meta?.subPosisi || "",
           institusi: meta?.institusi || "-",
           mentorName: meta?.mentorName || "Belum Ditentukan",
           statusMagang: meta?.statusMagang || "Sedang Magang",
@@ -1671,6 +1696,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           email: acc.email,
           namaPeserta: acc.namaPeserta,
           posisi: acc.posisi,
+          subPosisi: acc.subPosisi || "",
           institusi: acc.institusi,
           mentorName: acc.mentorName,
           statusMagang: acc.statusMagang,

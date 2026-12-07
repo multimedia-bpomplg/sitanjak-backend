@@ -2,6 +2,7 @@ import { Router } from "express";
 import authRoutes from "./authRoutes";
 import superadminRoutes from "./superadminRoutes";
 import adminRoutes from "./adminRoutes";
+import adminPengujianRoutes from "./adminPengujianRoutes";
 import pendaftaranRoutes from "./pendaftaran.route";
 import mentorRoutes from "./mentor.route";
 import logbookRoutes from "./logbook.routes";
@@ -39,6 +40,7 @@ router.get("/test", (req, res) => {
 router.use("/auth", authRoutes);
 router.use("/superadmin", superadminRoutes);
 router.use("/admin", adminRoutes);
+router.use("/admin-pengujian", adminPengujianRoutes);
 router.use("/pendaftaran", pendaftaranRoutes);
 router.use("/mentor", mentorRoutes);
 router.use("/logbook", logbookRoutes);

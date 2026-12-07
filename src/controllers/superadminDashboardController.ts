@@ -663,12 +663,12 @@ export const getSuperadminDashboardSummary = async (
 
         if (pd.status === "Ditolak" || ps.statusMagang === "Tidak Magang") {
           statusDitolak += 1;
-        } else if (pd.status === "Menunggu" || pd.status === "Sedang Diproses") {
-          statusMenunggu += 1;
         } else if (pd.status === "Disetujui") {
           if (effectiveStatus === "Sedang Magang") statusAktif += 1;
           else if (effectiveStatus === "Selesai") statusSelesai += 1;
-          else statusMenunggu += 1;
+          else if (effectiveStatus === "Belum Waktu Magang") {
+            statusMenunggu += 1;
+          }
         }
       }
     }

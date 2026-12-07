@@ -1,7 +1,7 @@
 /**
  * Resolves effective data visibility scope for endpoints shared between
- * mentor, admin, and superadmin views without leaking cross-role data
- * when a single account holds multiple roles (e.g. superadmin + mentor).
+ * mentor, admin_pengujian, admin, and superadmin views without leaking cross-role data
+ * when a single account holds multiple roles (e.g. superadmin + mentor or admin + admin_pengujian).
  */
 export function getNormalizedRoles(
   user: { roles?: unknown[] } | undefined,
@@ -24,29 +24,47 @@ export function resolveManageScope(
 ): {
   roles: string[];
   isAdminOrSuperadmin: boolean;
+  isAdminPengujianOnly: boolean;
   isMentorOnly: boolean;
   unauthorizedMentorScope: boolean;
+  unauthorizedPengujianScope: boolean;
 } {
   const roles = getNormalizedRoles(user);
   const requestedScope = String(requestedScopeRaw || "")
     .trim()
     .toLowerCase();
   const hasAdmin = roles.includes("admin") || roles.includes("superadmin");
+  const hasAdminPengujian = roles.includes("admin_pengujian");
   const hasMentor = roles.includes("mentor");
 
   if (requestedScope === "mentor") {
     return {
       roles,
       isAdminOrSuperadmin: false,
+      isAdminPengujianOnly: false,
       isMentorOnly: hasMentor,
       unauthorizedMentorScope: !hasMentor,
+      unauthorizedPengujianScope: false,
+    };
+  }
+
+  if (requestedScope === "admin_pengujian") {
+    return {
+      roles,
+      isAdminOrSuperadmin: false,
+      isAdminPengujianOnly: hasAdminPengujian,
+      isMentorOnly: false,
+      unauthorizedMentorScope: false,
+      unauthorizedPengujianScope: !hasAdminPengujian,
     };
   }
 
   return {
     roles,
     isAdminOrSuperadmin: hasAdmin,
-    isMentorOnly: !hasAdmin && hasMentor,
+    isAdminPengujianOnly: !hasAdmin && hasAdminPengujian,
+    isMentorOnly: !hasAdmin && !hasAdminPengujian && hasMentor,
     unauthorizedMentorScope: false,
+    unauthorizedPengujianScope: false,
   };
 }

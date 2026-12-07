@@ -16,7 +16,7 @@ router.get("/me", authMiddleware, getMyPenilaianAkhir);
 router.get(
   "/mentor/list",
   authMiddleware,
-  roleMiddleware(["mentor", "admin", "superadmin"]),
+  roleMiddleware(["mentor", "admin", "admin_pengujian", "superadmin"]),
   getMentorPenilaianList,
 );
 
