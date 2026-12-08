@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
-import User from "../models/User";
 import Role from "../models/Role";
 import Pendaftaran from "../models/pendaftaran";
+import { buildPesertaAccountLookup } from "../utils/pesertaAccountLookup";
 import { resolveKategoriMagang } from "../utils/pesertaKategori";
 
 /* ================= GET PESERTA DISETUJUI (SUPERADMIN) ================= */
@@ -16,27 +16,16 @@ export const getPesertaDisetujui = async (req: any, res: Response) => {
       Role.findOne({ name: "peserta" }),
     ]);
 
-    const userAcademicMap = new Map<string, { nim: string; nisn: string }>();
-    if (rolePeserta) {
-      const pesertaUsers = await User.find({ roles: rolePeserta._id })
-        .select("email nim nisn")
-        .lean<any[]>();
-      pesertaUsers.forEach((u) => {
-        const emailKey = String(u.email || "").trim().toLowerCase();
-        if (emailKey) {
-          userAcademicMap.set(emailKey, {
-            nim: u.nim || "",
-            nisn: u.nisn || "",
-          });
-        }
-      });
-    }
+    const accountLookup = await buildPesertaAccountLookup(
+      pendaftaranList,
+      rolePeserta?._id,
+    );
 
     // Flatten data peserta
     const allPeserta = pendaftaranList.flatMap((pendaftaran) =>
       pendaftaran.peserta.map((p: any) => {
-        const emailKey = String(p.email || "").trim().toLowerCase();
-        const userMeta = userAcademicMap.get(emailKey);
+        const accountInfo = accountLookup.resolveAccount(p);
+        const userMeta = accountInfo.userMeta;
         return {
           pendaftaranId: pendaftaran._id,
           pesertaId: p._id,
@@ -67,7 +56,8 @@ export const getPesertaDisetujui = async (req: any, res: Response) => {
         mentor: p.mentor,
         // ✅ INI YANG KURANG (PENTING)
         statusMagang: p.statusMagang || "Menunggu",
-        isTerdaftar: p.isTerdaftar || false,
+        isTerdaftar: accountInfo.isTerdaftar,
+        statusAkun: accountInfo.statusAkun,
         tanggalMulaiMagang: p.tanggalMulaiMagang,
         tanggalSelesaiMagang: p.tanggalSelesaiMagang,
         createdAt: pendaftaran.createdAt,

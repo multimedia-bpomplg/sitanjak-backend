@@ -1,6 +1,6 @@
 import Pendaftaran from "../models/pendaftaran";
-import User from "../models/User";
 import Role from "../models/Role";
+import { buildPesertaAccountLookup } from "./pesertaAccountLookup";
 import { resolveKategoriMagang } from "./pesertaKategori";
 
 export const FUNGSI_PENGUJIAN_KEY = "Fungsi Pengujian";
@@ -75,6 +75,7 @@ export interface PengujianPesertaItem {
   } | null;
   statusMagang: string;
   isTerdaftar: boolean;
+  statusAkun: string;
   tanggalMulaiMagang: string;
   tanggalSelesaiMagang: string;
   createdAt?: Date;
@@ -93,25 +94,12 @@ export async function getFungsiPengujianPesertaContext(options?: {
       : Promise.resolve(null),
   ]);
 
-  const userAcademicMap = new Map<string, { nim: string; nisn: string }>();
-  if (rolePeserta && (rolePeserta as any)._id) {
-    const pesertaUsers = await User.find({
-      roles: (rolePeserta as any)._id,
-    })
-      .select("email nim nisn")
-      .lean<any[]>();
-    for (const u of pesertaUsers) {
-      const emailKey = String(u.email || "")
-        .trim()
-        .toLowerCase();
-      if (emailKey) {
-        userAcademicMap.set(emailKey, {
-          nim: u.nim || "",
-          nisn: u.nisn || "",
-        });
-      }
-    }
-  }
+  const accountLookup = options?.includeAcademicFallback
+    ? await buildPesertaAccountLookup(
+        pendaftaranList,
+        rolePeserta ? (rolePeserta as any)._id : undefined,
+      )
+    : null;
 
   const pesertaList: PengujianPesertaItem[] = [];
   const byUserId = new Map<string, PengujianPesertaItem>();
@@ -126,8 +114,11 @@ export async function getFungsiPengujianPesertaContext(options?: {
       const emailLower = String(p.email || "")
         .trim()
         .toLowerCase();
-      const userIdStr = p.user ? String(p.user) : null;
-      const userMeta = emailLower ? userAcademicMap.get(emailLower) : undefined;
+      const accountInfo = accountLookup?.resolveAccount(p);
+      const userIdStr = p.user
+        ? String(p.user)
+        : accountInfo?.userMeta?._id || null;
+      const userMeta = accountInfo?.userMeta;
       const mentorObj =
         p.mentor && typeof p.mentor === "object" && p.mentor.name
           ? {
@@ -170,7 +161,14 @@ export async function getFungsiPengujianPesertaContext(options?: {
         kategori: pendaftaran.kategori || "",
         mentor: mentorObj,
         statusMagang: p.statusMagang || "Menunggu",
-        isTerdaftar: Boolean(p.isTerdaftar),
+        isTerdaftar: accountInfo
+          ? accountInfo.isTerdaftar
+          : Boolean(userIdStr || p.isTerdaftar),
+        statusAkun: accountInfo
+          ? accountInfo.statusAkun
+          : userIdStr || p.isTerdaftar
+            ? "Aktif"
+            : "Belum Ada Akun",
         tanggalMulaiMagang: p.tanggalMulaiMagang || "",
         tanggalSelesaiMagang: p.tanggalSelesaiMagang || "",
         createdAt: pendaftaran.createdAt,
