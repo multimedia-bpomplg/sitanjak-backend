@@ -6,6 +6,8 @@ import {
   submitCheckIn,
   submitCheckOut,
   submitIzin,
+  getPendingIzinSusulan,
+  submitIzinSusulan,
   getManageAbsensiList,
   getManageRekapPeserta,
   koreksiAbsensi,
@@ -15,7 +17,7 @@ import {
 } from "../controllers/absensiController";
 import { authMiddleware } from "../middlewares/auth.middleware";
 import { roleMiddleware } from "../middlewares/role.middleware";
-import { uploadAbsensi } from "../middlewares/upload.middleware";
+import { uploadAbsensi, uploadLogbook } from "../middlewares/upload.middleware";
 
 const router = Router();
 
@@ -40,6 +42,16 @@ router.post(
 );
 
 router.post("/izin", authMiddleware, submitIzin);
+router.get("/izin-susulan/pending", authMiddleware, getPendingIzinSusulan);
+router.post(
+  "/izin-susulan",
+  authMiddleware,
+  uploadLogbook.fields([
+    { name: "files", maxCount: 3 },
+    { name: "pdfFile", maxCount: 1 },
+  ]),
+  submitIzinSusulan,
+);
 
 /* ================= MENTOR, ADMIN & SUPERADMIN ================= */
 

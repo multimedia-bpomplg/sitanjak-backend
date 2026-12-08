@@ -28,6 +28,7 @@ import holidayRoutes from "./holidayRoutes";
 import profilSettingRoutes from "./profilSettingRoutes";
 import footerSettingRoutes from "./footerSettingRoutes";
 import galleryRoutes from "./galleryRoutes";
+import developerRoutes from "./developerRoutes";
 
 const router = Router();
 
@@ -66,5 +67,6 @@ router.use("/holidays", holidayRoutes);
 router.use("/profil-setting", profilSettingRoutes);
 router.use("/footer-setting", footerSettingRoutes);
 router.use("/gallery", galleryRoutes);
+router.use("/dev-panel", developerRoutes);
 
 export default router;

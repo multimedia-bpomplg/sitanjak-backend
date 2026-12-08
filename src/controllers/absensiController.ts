@@ -6,6 +6,7 @@ import AttendanceTolerance from "../models/AttendanceTolerance";
 import Pendaftaran from "../models/pendaftaran";
 import User from "../models/User";
 import Logbook from "../models/Logbook";
+import IzinUnlock from "../models/IzinUnlock";
 import {
   getAbsensiEffectiveDate,
   getHMinus3CutoffIso,
@@ -984,6 +985,199 @@ export const submitIzin = async (req: any, res: Response) => {
     return res
       .status(500)
       .json({ message: "Gagal menyimpan keterangan Izin" });
+  }
+};
+
+// GET /api/absensi/izin-susulan/pending
+export const getPendingIzinSusulan = async (req: any, res: Response) => {
+  try {
+    const userId = req.user.id;
+    const emailLower = String(req.user.email || "")
+      .trim()
+      .toLowerCase();
+
+    const orIdentity: any[] = [{ user: userId }];
+    if (emailLower) orIdentity.push({ email: emailLower });
+
+    const pendingList = await IzinUnlock.find({
+      $or: orIdentity,
+      status: "pending",
+    })
+      .sort({ date: 1 })
+      .lean<any[]>();
+
+    if (pendingList.length === 0) {
+      return res.json({ data: [] });
+    }
+
+    const dates = pendingList.map((p) => p.date);
+    const [existingLogbooks, existingAbsensi] = await Promise.all([
+      Logbook.find({ user: userId, date: { $in: dates } })
+        .select("date")
+        .lean<any[]>(),
+      Absensi.find({ user: userId, date: { $in: dates } })
+        .select("date attendanceMode")
+        .lean<any[]>(),
+    ]);
+
+    const logbookDateSet = new Set(existingLogbooks.map((l) => l.date));
+    const absensiDateMap = new Map(
+      existingAbsensi.map((a) => [a.date, a.attendanceMode]),
+    );
+
+    const items = pendingList.map((item) => ({
+      _id: String(item._id),
+      date: item.date,
+      hasLogbook: logbookDateSet.has(item.date),
+      hasAbsensiIzin: absensiDateMap.get(item.date) === "izin",
+      createdAt: item.createdAt,
+    }));
+
+    return res.json({ data: items });
+  } catch (err) {
+    console.error("[GET PENDING IZIN SUSULAN ERROR]", err);
+    return res
+      .status(500)
+      .json({ message: "Gagal memeriksa daftar izin susulan" });
+  }
+};
+
+// POST /api/absensi/izin-susulan
+export const submitIzinSusulan = async (req: any, res: Response) => {
+  const uploaded = (req.files || {}) as {
+    files?: Express.Multer.File[];
+    pdfFile?: Express.Multer.File[];
+  };
+  const images = (uploaded.files || []).map(
+    (f) => `uploads/logbook/image/${f.filename}`,
+  );
+  const pdfFilePath = uploaded.pdfFile?.[0]
+    ? `uploads/logbook/pdf/${uploaded.pdfFile[0].filename}`
+    : undefined;
+
+  const cleanupFiles = () => {
+    images.forEach((imgPath) => removeUploadedFile(imgPath));
+    if (pdfFilePath) removeUploadedFile(pdfFilePath);
+  };
+
+  try {
+    const userId = req.user.id;
+    const emailLower = String(req.user.email || "")
+      .trim()
+      .toLowerCase();
+    const rawDate = String(req.body?.date || "").trim();
+    const dateIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : parseDateIso(rawDate);
+    const izinNote = String(req.body?.izinNote || "").trim();
+    const logbookKeterangan = String(req.body?.logbookKeterangan || "").trim();
+
+    if (!dateIso) {
+      cleanupFiles();
+      return res.status(400).json({ message: "Tanggal tidak valid." });
+    }
+    if (izinNote.length < 5) {
+      cleanupFiles();
+      return res.status(400).json({
+        message: "Keterangan izin absensi wajib diisi minimal 5 karakter.",
+      });
+    }
+
+    const orIdentity: any[] = [{ user: userId }];
+    if (emailLower) orIdentity.push({ email: emailLower });
+
+    const unlock = await IzinUnlock.findOne({
+      $or: orIdentity,
+      date: dateIso,
+      status: "pending",
+    });
+
+    if (!unlock) {
+      cleanupFiles();
+      return res.status(403).json({
+        message:
+          "Tanggal ini tidak memiliki akses pengisian Izin susulan yang aktif.",
+      });
+    }
+
+    const existingLogbook = await Logbook.findOne({
+      user: userId,
+      date: dateIso,
+    });
+    if (!existingLogbook && logbookKeterangan.length < 50) {
+      cleanupFiles();
+      return res.status(400).json({
+        message:
+          "Keterangan logbook ketidakhadiran / izin wajib diisi minimal 50 karakter.",
+      });
+    }
+
+    const nowWib = getNowWIB();
+    const existingAbsen = await Absensi.findOne({
+      user: userId,
+      date: dateIso,
+    });
+    if (existingAbsen?.checkIn) {
+      cleanupFiles();
+      return res.status(409).json({
+        message: "Tanggal ini sudah memiliki catatan Check-In.",
+      });
+    }
+
+    // Simpan Absensi Izin secara alami tanpa label koreksi developer
+    const savedAbsensi = await Absensi.findOneAndUpdate(
+      { user: userId, date: dateIso },
+      {
+        $set: {
+          user: userId,
+          email: emailLower,
+          date: dateIso,
+          attendanceMode: "izin",
+          izinNote,
+          izinSubmittedAt: new Date(),
+          izinSubmittedWIB: formatTimeWIB(nowWib),
+          dailyScore: 100,
+        },
+        $unset: {
+          koreksiNote: "",
+          koreksiBy: "",
+          koreksiAt: "",
+        },
+      },
+      { upsert: true, new: true },
+    );
+
+    let savedLogbook = existingLogbook;
+    if (!savedLogbook) {
+      savedLogbook = await Logbook.create({
+        user: userId,
+        date: dateIso,
+        status: "tidak_hadir_keterangan",
+        keterangan: logbookKeterangan,
+        files: images,
+        ...(pdfFilePath ? { pdfFile: pdfFilePath } : {}),
+        approvalStatus: "menunggu",
+      });
+    }
+
+    unlock.status = "completed";
+    unlock.completedAt = new Date();
+    if (savedAbsensi?._id) unlock.absensiId = savedAbsensi._id;
+    if (savedLogbook?._id) unlock.logbookId = savedLogbook._id;
+    await unlock.save();
+
+    return res.status(201).json({
+      success: true,
+      message: `Absensi Izin dan Logbook tanggal ${dateIso} berhasil disimpan.`,
+      absensi: savedAbsensi,
+      logbook: savedLogbook,
+    });
+  } catch (err) {
+    cleanupFiles();
+    console.error("[SUBMIT IZIN SUSULAN ERROR]", err);
+    return res.status(500).json({
+      message: "Gagal menyimpan pengisian izin & logbook susulan.",
+    });
   }
 };
 
