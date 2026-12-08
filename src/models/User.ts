@@ -12,6 +12,7 @@ export interface IUser extends Document {
   nisn?: string;
   jenjangPendidikan?: "Mahasiswa" | "SMA/SMK" | "";
   posisiMentor?: string;
+  unitFormasi?: string;
   nip?: string;
   wa?: string;
   passwordChangedAt?: Date;
@@ -55,6 +56,11 @@ const userSchema: Schema = new Schema(
     posisiMentor: {
       type: String,
       required: false,
+    },
+    unitFormasi: {
+      type: String,
+      default: "",
+      trim: true,
     },
     nip: {
       type: String,

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import User from "../models/User";
+import { getNormalizedRoles, resolveUserUnitFormasi } from "../utils/roleScope";
 
 export interface AuthRequest extends Request {
   user?: {
@@ -8,6 +9,7 @@ export interface AuthRequest extends Request {
     email: string;
     roles: string[];
     isSuperAccess: boolean;
+    unitFormasi: string;
   };
 }
 
@@ -46,12 +48,20 @@ export const authMiddleware = async (
       }
     }
 
-    // ✅ AMBIL isSuperAccess DARI DATABASE
+    // ✅ AMBIL isSuperAccess & unitFormasi DARI DATABASE
+    const rawRoles = Array.isArray(user.roles) ? user.roles : [];
+    const normalizedRoles = getNormalizedRoles({ roles: rawRoles });
+    const unitFormasi = resolveUserUnitFormasi({
+      roles: rawRoles,
+      unitFormasi: (user as any).unitFormasi,
+    });
+
     req.user = {
       id: user._id.toString(),
       email: user.email,
-      roles: user.roles.map((r: any) => r.name),
+      roles: normalizedRoles,
       isSuperAccess: user.isSuperAccess || false,
+      unitFormasi,
     };
 
     next();

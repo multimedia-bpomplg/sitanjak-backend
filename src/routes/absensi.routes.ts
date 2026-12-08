@@ -58,14 +58,14 @@ router.post(
 router.get(
   "/manage/list",
   authMiddleware,
-  roleMiddleware(["mentor", "admin", "admin_pengujian", "superadmin"]),
+  roleMiddleware(["mentor", "admin", "admin_unit", "superadmin"]),
   getManageAbsensiList,
 );
 
 router.get(
   "/manage/rekap-peserta",
   authMiddleware,
-  roleMiddleware(["mentor", "admin", "admin_pengujian", "superadmin"]),
+  roleMiddleware(["mentor", "admin", "admin_unit", "superadmin"]),
   getManageRekapPeserta,
 );
 

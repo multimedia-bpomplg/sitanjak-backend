@@ -12,14 +12,42 @@ import SuratSelesaiMagang from "../models/SuratSelesaiMagang";
 import SertifikatMagang from "../models/SertifikatMagang";
 import { sendEmail } from "../utils/sendEmail";
 import { adminEmailTemplate } from "../utils/adminEmailTemplate";
+import Formasi from "../models/Formasi";
+import { normalizeFormasiKey } from "../utils/formasiMentor";
+import {
+  FUNGSI_PENGUJIAN_KEY,
+  isExcludedAdminUnitFormasi,
+} from "../utils/unitScope";
 
-/* ================= SHARED HELPERS: ADMIN, ADMIN PENGUJIAN & SUPERADMIN ================= */
-type PrivilegedRoleName = "admin" | "admin_pengujian" | "superadmin";
+/* ================= SHARED HELPERS: ADMIN, ADMIN UNIT & SUPERADMIN ================= */
+type PrivilegedRoleName = "admin" | "admin_unit" | "superadmin";
 
 function getPrivilegedRoleLabel(roleName: PrivilegedRoleName): string {
   if (roleName === "superadmin") return "Superadmin";
-  if (roleName === "admin_pengujian") return "Admin Pengujian";
+  if (roleName === "admin_unit") return "Admin Unit";
   return "Admin";
+}
+
+async function resolveValidAdminUnitFormasi(
+  rawUnit: unknown,
+): Promise<{ ok: true; unitFormasi: string } | { ok: false; message: string }> {
+  const trimmed = String(rawUnit || "").trim();
+  if (!trimmed) {
+    return { ok: false, message: "Unit / formasi wajib dipilih untuk Admin Unit" };
+  }
+  if (isExcludedAdminUnitFormasi(trimmed)) {
+    return {
+      ok: false,
+      message: "Bagian Tata Usaha tidak memerlukan akun Admin Unit",
+    };
+  }
+
+  const allFormasi = await Formasi.find().select("title").lean<any[]>();
+  const targetKey = normalizeFormasiKey(trimmed);
+  const matched = allFormasi.find(
+    (f) => normalizeFormasiKey(f.title) === targetKey,
+  );
+  return { ok: true, unitFormasi: matched?.title || trimmed };
 }
 
 async function createPrivilegedAccount(
@@ -37,6 +65,15 @@ async function createPrivilegedAccount(
       return res.status(400).json({
         message: "Nama, email, dan password wajib diisi",
       });
+    }
+
+    let unitFormasi = "";
+    if (roleName === "admin_unit") {
+      const unitCheck = await resolveValidAdminUnitFormasi(req.body?.unitFormasi);
+      if (!unitCheck.ok) {
+        return res.status(400).json({ message: unitCheck.message });
+      }
+      unitFormasi = unitCheck.unitFormasi;
     }
 
     const escapedEmail = rawEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -66,18 +103,24 @@ async function createPrivilegedAccount(
       roles: [roleDoc._id],
       status: "Aktif",
       isSuperAccess: false,
+      ...(roleName === "admin_unit" ? { unitFormasi } : {}),
     });
+
+    const displayRoleLabel =
+      roleName === "admin_unit" && unitFormasi
+        ? `Admin Unit (${unitFormasi})`
+        : roleLabel;
 
     let emailSent = true;
     try {
       await sendEmail({
         to: rawEmail,
-        subject: `Akun ${roleLabel} Sistem Magang BPOM`,
+        subject: `Akun ${displayRoleLabel} Sistem Magang BPOM`,
         html: adminEmailTemplate({
           name: rawName,
           email: rawEmail,
           password,
-          roleLabel,
+          roleLabel: displayRoleLabel,
         }),
       });
     } catch (mailError) {
@@ -94,17 +137,20 @@ async function createPrivilegedAccount(
       email: createdUser.email,
       status: createdUser.status,
       isSuperAccess: createdUser.isSuperAccess,
+      ...(roleName === "admin_unit"
+        ? { unitFormasi: createdUser.unitFormasi }
+        : {}),
     };
 
     const message = emailSent
-      ? `Akun ${roleLabel.toLowerCase()} berhasil dibuat & email terkirim`
-      : `Akun ${roleLabel.toLowerCase()} berhasil dibuat, namun pengiriman email gagal`;
+      ? `Akun ${displayRoleLabel.toLowerCase()} berhasil dibuat & email terkirim`
+      : `Akun ${displayRoleLabel.toLowerCase()} berhasil dibuat, namun pengiriman email gagal`;
 
     const summaryPayload =
       roleName === "superadmin"
         ? { superadmin: accountSummary }
-        : roleName === "admin_pengujian"
-          ? { adminPengujian: accountSummary }
+        : roleName === "admin_unit"
+          ? { adminUnit: accountSummary }
           : { admin: accountSummary };
 
     return res.status(201).json({
@@ -132,23 +178,46 @@ async function listAccountsByRole(
 ) {
   const roleLabel = getPrivilegedRoleLabel(roleName).toLowerCase();
   try {
-    const roleDoc = await Role.findOne({ name: roleName });
-    if (!roleDoc) return res.json([]);
+    const roleNamesToQuery =
+      roleName === "admin_unit"
+        ? ["admin_unit", "admin_pengujian"]
+        : [roleName];
+    const roleDocs = await Role.find({ name: { $in: roleNamesToQuery } });
+    if (roleDocs.length === 0) return res.json([]);
 
     const list = await User.find({
-      roles: roleDoc._id,
+      roles: { $in: roleDocs.map((r) => r._id) },
     })
-      .select("name email status isSuperAccess posisiMentor nip wa roles createdAt")
+      .select(
+        "name email status isSuperAccess unitFormasi posisiMentor nip wa roles createdAt",
+      )
       .populate("roles", "name")
       .sort({ createdAt: -1 })
       .lean();
 
-    const formatted = list.map((u: any) => ({
-      ...u,
-      roles: Array.isArray(u.roles)
-        ? u.roles.map((r: any) => r?.name).filter(Boolean)
-        : [roleName],
-    }));
+    const formatted = list.map((u: any) => {
+      const mappedRoles = Array.isArray(u.roles)
+        ? Array.from(
+            new Set(
+              u.roles
+                .map((r: any) =>
+                  r?.name === "admin_pengujian" ? "admin_unit" : r?.name,
+                )
+                .filter(Boolean),
+            ),
+          )
+        : [roleName];
+      const hasLegacyPengujian =
+        Array.isArray(u.roles) &&
+        u.roles.some((r: any) => r?.name === "admin_pengujian");
+      return {
+        ...u,
+        unitFormasi:
+          u.unitFormasi ||
+          (hasLegacyPengujian ? FUNGSI_PENGUJIAN_KEY : ""),
+        roles: mappedRoles,
+      };
+    });
 
     return res.json(formatted);
   } catch {
@@ -163,43 +232,113 @@ export const getAdmin = async (_req: Request, res: Response) => {
   return listAccountsByRole(res, "admin");
 };
 
-/* ================= KELOLA ADMIN PENGUJIAN ================= */
-export const buatAdminPengujian = async (req: Request, res: Response) => {
-  return createPrivilegedAccount(req, res, "admin_pengujian");
+/* ================= KELOLA ADMIN UNIT ================= */
+export const buatAdminUnit = async (req: Request, res: Response) => {
+  return createPrivilegedAccount(req, res, "admin_unit");
 };
 
-export const getAdminPengujian = async (_req: Request, res: Response) => {
-  return listAccountsByRole(res, "admin_pengujian");
+export const getAdminUnit = async (_req: Request, res: Response) => {
+  return listAccountsByRole(res, "admin_unit");
 };
 
-export const nonaktifkanAdminPengujian = async (
-  req: Request,
-  res: Response,
-) => {
+export const updateAdminUnit = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const rawName = String(req.body?.name || "").trim();
+    const rawEmail = String(req.body?.email || "").trim().toLowerCase();
+    const password = req.body?.password;
+
+    if (!rawName || !rawEmail) {
+      return res
+        .status(400)
+        .json({ message: "Nama dan email wajib diisi" });
+    }
+
+    const unitCheck = await resolveValidAdminUnitFormasi(req.body?.unitFormasi);
+    if (!unitCheck.ok) {
+      return res.status(400).json({ message: unitCheck.message });
+    }
+
+    const user: any = await User.findById(id).populate("roles", "name");
+    if (!user) {
+      return res.status(404).json({ message: "Akun admin unit tidak ditemukan" });
+    }
+
+    const escapedEmail = rawEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const conflict = await User.findOne({
+      _id: { $ne: id },
+      email: { $regex: `^${escapedEmail}$`, $options: "i" },
+    });
+    if (conflict) {
+      return res
+        .status(409)
+        .json({ message: "Email sudah digunakan akun lain" });
+    }
+
+    user.name = rawName;
+    user.email = rawEmail;
+    user.unitFormasi = unitCheck.unitFormasi;
+
+    if (typeof password === "string" && password.trim().length > 0) {
+      if (password.trim().length < 6) {
+        return res
+          .status(400)
+          .json({ message: "Password baru minimal 6 karakter" });
+      }
+      user.password = await bcrypt.hash(password.trim(), 10);
+      user.passwordChangedAt = new Date();
+    }
+
+    await user.save();
+
+    return res.json({
+      message: "Akun admin unit berhasil diperbarui",
+      adminUnit: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        unitFormasi: user.unitFormasi,
+        status: user.status,
+      },
+    });
+  } catch (error) {
+    console.error("[UPDATE ADMIN UNIT ERROR]", error);
+    return res
+      .status(500)
+      .json({ message: "Gagal memperbarui akun admin unit" });
+  }
+};
+
+export const nonaktifkanAdminUnit = async (req: Request, res: Response) => {
   try {
     await User.findByIdAndUpdate(req.params.id, {
       status: "Nonaktif",
     });
 
-    res.json({ message: "Akun admin pengujian berhasil dinonaktifkan" });
+    res.json({ message: "Akun admin unit berhasil dinonaktifkan" });
   } catch {
     res
       .status(500)
-      .json({ message: "Gagal menonaktifkan akun admin pengujian" });
+      .json({ message: "Gagal menonaktifkan akun admin unit" });
   }
 };
 
-export const aktifkanAdminPengujian = async (req: Request, res: Response) => {
+export const aktifkanAdminUnit = async (req: Request, res: Response) => {
   try {
     await User.findByIdAndUpdate(req.params.id, {
       status: "Aktif",
     });
 
-    res.json({ message: "Akun admin pengujian berhasil diaktifkan" });
+    res.json({ message: "Akun admin unit berhasil diaktifkan" });
   } catch {
-    res.status(500).json({ message: "Gagal mengaktifkan akun admin pengujian" });
+    res.status(500).json({ message: "Gagal mengaktifkan akun admin unit" });
   }
 };
+
+export const buatAdminPengujian = buatAdminUnit;
+export const getAdminPengujian = getAdminUnit;
+export const nonaktifkanAdminPengujian = nonaktifkanAdminUnit;
+export const aktifkanAdminPengujian = aktifkanAdminUnit;
 
 /* ================= NONAKTIFKAN ================= */
 export const nonaktifkanAdmin = async (req: Request, res: Response) => {
@@ -240,7 +379,7 @@ export const getSuperadmin = async (_req: Request, res: Response) => {
     const list = await User.find({
       roles: roleSuperadmin._id,
     })
-      .select("name email status posisiMentor nip wa roles createdAt")
+      .select("name email status unitFormasi posisiMentor nip wa roles createdAt")
       .populate("roles", "name")
       .sort({ createdAt: -1 })
       .lean();
@@ -263,7 +402,7 @@ export const getSuperadmin = async (_req: Request, res: Response) => {
 const INTERNAL_ROLES = [
   "superadmin",
   "admin",
-  "admin_pengujian",
+  "admin_unit",
   "mentor",
 ] as const;
 type InternalRole = (typeof INTERNAL_ROLES)[number];
@@ -276,7 +415,10 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
     const selectedRoles = Array.from(
       new Set(
         rawRoles
-          .map((r: unknown) => String(r || "").trim().toLowerCase())
+          .map((r: unknown) => {
+            const norm = String(r || "").trim().toLowerCase();
+            return norm === "admin_pengujian" ? "admin_unit" : norm;
+          })
           .filter((r: string): r is InternalRole =>
             (INTERNAL_ROLES as readonly string[]).includes(r),
           ),
@@ -286,7 +428,7 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
     if (selectedRoles.length === 0) {
       return res.status(400).json({
         message:
-          "Minimal pilih satu peran (Superadmin, Admin, Admin Pengujian, atau Mentor)",
+          "Minimal pilih satu peran (Superadmin, Admin, Admin Unit, atau Mentor)",
       });
     }
 
@@ -327,6 +469,17 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
       }
     }
 
+    // Validasi atribut admin_unit jika peran admin_unit diaktifkan
+    if (selectedRoles.includes("admin_unit")) {
+      const unitCheck = await resolveValidAdminUnitFormasi(
+        req.body?.unitFormasi ?? targetUser.unitFormasi ?? "",
+      );
+      if (!unitCheck.ok) {
+        return res.status(400).json({ message: unitCheck.message });
+      }
+      targetUser.unitFormasi = unitCheck.unitFormasi;
+    }
+
     // Validasi atribut mentor jika peran mentor diaktifkan
     if (selectedRoles.includes("mentor")) {
       const posisiMentor = String(
@@ -361,10 +514,15 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
     );
 
     const existingNonInternalNames = currentRoleNames.filter(
-      (name) => !(INTERNAL_ROLES as readonly string[]).includes(name),
+      (name) =>
+        !(INTERNAL_ROLES as readonly string[]).includes(name) &&
+        name !== "admin_pengujian",
     );
     const existingNonInternalIds = (targetUser.roles as any[])
-      .filter((r) => !INTERNAL_ROLES.includes(r?.name))
+      .filter(
+        (r) =>
+          !INTERNAL_ROLES.includes(r?.name) && r?.name !== "admin_pengujian",
+      )
       .map((r) => r._id);
 
     targetUser.roles = [
@@ -388,6 +546,7 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
           roles: updatedRoles,
           status: targetUser.status,
           isSuperAccess: Boolean(targetUser.isSuperAccess),
+          unitFormasi: targetUser.unitFormasi || "",
           jurusan: targetUser.jurusan || "",
           kategoriMagang: targetUser.kategoriMagang || "Reguler",
         },
@@ -404,6 +563,7 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
         email: targetUser.email,
         roles: updatedRoles,
         status: targetUser.status,
+        unitFormasi: targetUser.unitFormasi || "",
         posisiMentor: targetUser.posisiMentor || "",
         nip: targetUser.nip || "",
         wa: targetUser.wa || "",

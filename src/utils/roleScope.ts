@@ -1,13 +1,18 @@
+import {
+  FUNGSI_PENGUJIAN_KEY,
+  isExcludedAdminUnitFormasi,
+} from "./unitScope";
+
 /**
  * Resolves effective data visibility scope for endpoints shared between
- * mentor, admin_pengujian, admin, and superadmin views without leaking cross-role data
- * when a single account holds multiple roles (e.g. superadmin + mentor or admin + admin_pengujian).
+ * mentor, admin_unit, admin, and superadmin views without leaking cross-role data
+ * when a single account holds multiple roles (e.g. superadmin + mentor or admin + admin_unit).
  */
 export function getNormalizedRoles(
   user: { roles?: unknown[] } | undefined,
 ): string[] {
   if (!Array.isArray(user?.roles)) return [];
-  return user.roles
+  const raw = user.roles
     .map((r: unknown) =>
       typeof r === "string"
         ? r
@@ -16,55 +21,94 @@ export function getNormalizedRoles(
           : "",
     )
     .filter(Boolean);
+
+  // Kompatibilitas mundur: role lama "admin_pengujian" dipetakan menjadi "admin_unit"
+  const mapped = raw.map((name) =>
+    name === "admin_pengujian" ? "admin_unit" : name,
+  );
+  return Array.from(new Set(mapped));
+}
+
+export function resolveUserUnitFormasi(
+  user: { roles?: unknown[]; unitFormasi?: unknown } | undefined,
+): string {
+  const unit = String(user?.unitFormasi || "").trim();
+  if (unit && !isExcludedAdminUnitFormasi(unit)) {
+    return unit;
+  }
+
+  // Fallback kompatibilitas mundur jika user masih memegang role lama admin_pengujian tanpa field unitFormasi
+  const rawRoles = Array.isArray(user?.roles)
+    ? user.roles.map((r: unknown) =>
+        typeof r === "string"
+          ? r
+          : r && typeof r === "object" && "name" in r
+            ? String((r as { name?: unknown }).name || "")
+            : "",
+      )
+    : [];
+  if (rawRoles.includes("admin_pengujian") && !unit) {
+    return FUNGSI_PENGUJIAN_KEY;
+  }
+
+  return "";
 }
 
 export function resolveManageScope(
-  user: { roles?: unknown[] } | undefined,
+  user: { roles?: unknown[]; unitFormasi?: unknown } | undefined,
   requestedScopeRaw?: unknown,
 ): {
   roles: string[];
+  unitFormasi: string;
   isAdminOrSuperadmin: boolean;
-  isAdminPengujianOnly: boolean;
+  isAdminUnitOnly: boolean;
   isMentorOnly: boolean;
   unauthorizedMentorScope: boolean;
-  unauthorizedPengujianScope: boolean;
+  unauthorizedUnitScope: boolean;
 } {
   const roles = getNormalizedRoles(user);
+  const unitFormasi = resolveUserUnitFormasi(user);
   const requestedScope = String(requestedScopeRaw || "")
     .trim()
     .toLowerCase();
   const hasAdmin = roles.includes("admin") || roles.includes("superadmin");
-  const hasAdminPengujian = roles.includes("admin_pengujian");
+  const hasAdminUnit = roles.includes("admin_unit") && Boolean(unitFormasi);
   const hasMentor = roles.includes("mentor");
 
   if (requestedScope === "mentor") {
     return {
       roles,
+      unitFormasi,
       isAdminOrSuperadmin: false,
-      isAdminPengujianOnly: false,
+      isAdminUnitOnly: false,
       isMentorOnly: hasMentor,
       unauthorizedMentorScope: !hasMentor,
-      unauthorizedPengujianScope: false,
+      unauthorizedUnitScope: false,
     };
   }
 
-  if (requestedScope === "admin_pengujian") {
+  if (
+    requestedScope === "admin_unit" ||
+    requestedScope === "admin_pengujian"
+  ) {
     return {
       roles,
+      unitFormasi,
       isAdminOrSuperadmin: false,
-      isAdminPengujianOnly: hasAdminPengujian,
+      isAdminUnitOnly: hasAdminUnit,
       isMentorOnly: false,
       unauthorizedMentorScope: false,
-      unauthorizedPengujianScope: !hasAdminPengujian,
+      unauthorizedUnitScope: !hasAdminUnit,
     };
   }
 
   return {
     roles,
+    unitFormasi,
     isAdminOrSuperadmin: hasAdmin,
-    isAdminPengujianOnly: !hasAdmin && hasAdminPengujian,
-    isMentorOnly: !hasAdmin && !hasAdminPengujian && hasMentor,
+    isAdminUnitOnly: !hasAdmin && hasAdminUnit,
+    isMentorOnly: !hasAdmin && !hasAdminUnit && hasMentor,
     unauthorizedMentorScope: false,
-    unauthorizedPengujianScope: false,
+    unauthorizedUnitScope: false,
   };
 }

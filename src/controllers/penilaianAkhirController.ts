@@ -11,10 +11,8 @@ import {
 } from "../utils/absensiScoring";
 import { createNotification } from "../services/notificationService";
 import { resolveManageScope } from "../utils/roleScope";
-import {
-  isFungsiPengujianPosisi,
-  normalizePengujianSubBagian,
-} from "../utils/pengujianScope";
+import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import { normalizePengujianSubBagian } from "../utils/unitScope";
 import { getHolidayConfigSets } from "../services/holidayService";
 
 /* ================= HELPERS ================= */
@@ -173,22 +171,23 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
     const currentUserId = String(req.user.id);
     const {
       isAdminOrSuperadmin,
-      isAdminPengujianOnly,
+      isAdminUnitOnly,
+      unitFormasi,
       unauthorizedMentorScope,
-      unauthorizedPengujianScope,
+      unauthorizedUnitScope,
     } = resolveManageScope(req.user, req.query?.scope);
 
     if (unauthorizedMentorScope) {
       return res.status(403).json({ message: "Akses mentor diperlukan." });
     }
-    if (unauthorizedPengujianScope) {
+    if (unauthorizedUnitScope) {
       return res
         .status(403)
-        .json({ message: "Akses Admin Pengujian diperlukan." });
+        .json({ message: "Akses Admin Unit dengan formasi valid diperlukan." });
     }
 
     const pendaftaranFilter: any = { status: "Disetujui" };
-    if (!isAdminOrSuperadmin && !isAdminPengujianOnly) {
+    if (!isAdminOrSuperadmin && !isAdminUnitOnly) {
       pendaftaranFilter["peserta.mentor"] = currentUserId;
     }
 
@@ -218,8 +217,10 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
     for (const pend of pendaftaranList as any[]) {
       const pesertaEntries = [...(pend.peserta || [])].reverse();
       for (const ps of pesertaEntries) {
-        if (isAdminPengujianOnly) {
-          if (!isFungsiPengujianPosisi(ps.posisi)) continue;
+        if (isAdminUnitOnly) {
+          if (!unitFormasi || !isMatchingMentorFormasi(unitFormasi, ps.posisi)) {
+            continue;
+          }
         } else if (!isAdminOrSuperadmin) {
           const psMentorId = ps.mentor?._id
             ? ps.mentor._id.toString()

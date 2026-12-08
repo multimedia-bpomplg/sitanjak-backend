@@ -5,6 +5,7 @@ import User from "../models/User";
 import Role from "../models/Role";
 import { verifyCaptcha } from "../utils/verifyCaptcha";
 import { resolveUserMagangMeta } from "../utils/pesertaKategori";
+import { getNormalizedRoles, resolveUserUnitFormasi } from "../utils/roleScope";
 
 /* ===================== HELPER ===================== */
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,7 +77,12 @@ export const login = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Password salah" });
     }
 
-    const roleNames = user.roles.map((r: any) => r.name);
+    const rawRoles = Array.isArray(user.roles) ? user.roles : [];
+    const roleNames = getNormalizedRoles({ roles: rawRoles });
+    const unitFormasi = resolveUserUnitFormasi({
+      roles: rawRoles,
+      unitFormasi: (user as any).unitFormasi,
+    });
     const { jurusan, kategoriMagang } = await resolveUserMagangMeta(
       user,
       roleNames,
@@ -84,13 +90,18 @@ export const login = async (req: Request, res: Response) => {
 
     await delay(1000);
 
-    const token = signAuthToken(user, roleNames, { jurusan, kategoriMagang });
+    const token = signAuthToken(user, roleNames, {
+      jurusan,
+      kategoriMagang,
+      unitFormasi,
+    });
 
     res.json({
       token,
       roles: roleNames,
       status: user.status,
       isSuperAccess: user.isSuperAccess || false,
+      unitFormasi,
       jurusan,
       kategoriMagang,
     });
@@ -103,7 +114,7 @@ export const login = async (req: Request, res: Response) => {
 function signAuthToken(
   user: any,
   roleNames: string[],
-  meta: { jurusan?: string; kategoriMagang?: string },
+  meta: { jurusan?: string; kategoriMagang?: string; unitFormasi?: string },
 ): string {
   const tokenExpiresIn = roleNames.includes("peserta") ? "7d" : "1d";
   return jwt.sign(
@@ -114,6 +125,7 @@ function signAuthToken(
       roles: roleNames,
       status: user.status,
       isSuperAccess: user.isSuperAccess || false,
+      unitFormasi: meta.unitFormasi || "",
       jurusan: meta.jurusan,
       kategoriMagang: meta.kategoriMagang,
     },
@@ -141,15 +153,22 @@ export const getAuthSession = async (req: any, res: Response) => {
       });
     }
 
-    const roleNames = Array.isArray(user.roles)
-      ? user.roles.map((r: any) => r?.name).filter(Boolean)
-      : [];
+    const rawRoles = Array.isArray(user.roles) ? user.roles : [];
+    const roleNames = getNormalizedRoles({ roles: rawRoles });
+    const unitFormasi = resolveUserUnitFormasi({
+      roles: rawRoles,
+      unitFormasi: (user as any).unitFormasi,
+    });
     const { jurusan, kategoriMagang } = await resolveUserMagangMeta(
       user,
       roleNames,
     );
 
-    const token = signAuthToken(user, roleNames, { jurusan, kategoriMagang });
+    const token = signAuthToken(user, roleNames, {
+      jurusan,
+      kategoriMagang,
+      unitFormasi,
+    });
 
     return res.json({
       token,
@@ -161,6 +180,7 @@ export const getAuthSession = async (req: any, res: Response) => {
         roles: roleNames,
         status: user.status,
         isSuperAccess: Boolean(user.isSuperAccess),
+        unitFormasi,
         posisiMentor: user.posisiMentor || "",
         nip: user.nip || "",
         wa: user.wa || "",

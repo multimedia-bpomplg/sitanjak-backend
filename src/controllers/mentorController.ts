@@ -87,7 +87,7 @@ export const getMentor = async (_req: Request, res: Response) => {
     if (!role) return res.json([]);
 
     const data = await User.find({ roles: role._id })
-      .select("name email status posisiMentor nip wa roles")
+      .select("name email status unitFormasi posisiMentor nip wa roles")
       .populate("roles", "name")
       .lean();
 

@@ -18,10 +18,8 @@ import {
   isHolidayWib,
 } from "../services/holidayService";
 import { resolveManageScope } from "../utils/roleScope";
-import {
-  isFungsiPengujianPosisi,
-  normalizePengujianSubBagian,
-} from "../utils/pengujianScope";
+import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import { normalizePengujianSubBagian } from "../utils/unitScope";
 
 /* ================= CONSTANTS ================= */
 
@@ -1201,14 +1199,15 @@ async function getAuthorizedPesertaScope(
   reqUser: {
     id: string;
     roles: string[];
+    unitFormasi?: string;
   },
   requestedScope?: unknown,
 ) {
-  const { isAdminOrSuperadmin, isAdminPengujianOnly, isMentorOnly } =
+  const { isAdminOrSuperadmin, isAdminUnitOnly, isMentorOnly, unitFormasi } =
     resolveManageScope(reqUser, requestedScope);
 
   const query: any = { status: "Disetujui" };
-  if (!isAdminOrSuperadmin && !isAdminPengujianOnly) {
+  if (!isAdminOrSuperadmin && !isAdminUnitOnly) {
     query["peserta.mentor"] = reqUser.id;
   }
 
@@ -1229,8 +1228,8 @@ async function getAuthorizedPesertaScope(
           ? ps.mentor.toString()
           : undefined;
 
-      if (isAdminPengujianOnly) {
-        if (!isFungsiPengujianPosisi(ps.posisi)) {
+      if (isAdminUnitOnly) {
+        if (!unitFormasi || !isMatchingMentorFormasi(unitFormasi, ps.posisi)) {
           continue;
         }
       } else if (isMentorOnly && mentorId !== reqUser.id) {
@@ -1261,7 +1260,7 @@ async function getAuthorizedPesertaScope(
   }
 
   return {
-    isAdminPengujianOnly,
+    isAdminUnitOnly,
     isMentorOnly,
     pesertaList,
     byUserId,
@@ -1275,7 +1274,7 @@ function buildAbsensiFilterQuery(
 ) {
   const mongoQuery: any = {};
 
-  if (scope.isMentorOnly || scope.isAdminPengujianOnly) {
+  if (scope.isMentorOnly || scope.isAdminUnitOnly) {
     const allowedUserIds = scope.pesertaList
       .map((p) => p.userId)
       .filter((id): id is string => Boolean(id));
@@ -1314,10 +1313,10 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
     if (scopeCheck.unauthorizedMentorScope) {
       return res.status(403).json({ message: "Akses mentor diperlukan." });
     }
-    if (scopeCheck.unauthorizedPengujianScope) {
+    if (scopeCheck.unauthorizedUnitScope) {
       return res
         .status(403)
-        .json({ message: "Akses Admin Pengujian diperlukan." });
+        .json({ message: "Akses Admin Unit dengan formasi valid diperlukan." });
     }
 
     const scope = await getAuthorizedPesertaScope(req.user, req.query?.scope);
@@ -1621,10 +1620,10 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
     if (scopeCheck.unauthorizedMentorScope) {
       return res.status(403).json({ message: "Akses mentor diperlukan." });
     }
-    if (scopeCheck.unauthorizedPengujianScope) {
+    if (scopeCheck.unauthorizedUnitScope) {
       return res
         .status(403)
-        .json({ message: "Akses Admin Pengujian diperlukan." });
+        .json({ message: "Akses Admin Unit dengan formasi valid diperlukan." });
     }
 
     const scope = await getAuthorizedPesertaScope(req.user, req.query?.scope);
