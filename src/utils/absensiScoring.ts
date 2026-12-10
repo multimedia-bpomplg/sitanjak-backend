@@ -37,6 +37,41 @@ export function getAbsensiEffectiveDate(): string | null {
 }
 
 /**
+ * Mengembalikan tanggal rilis/cutoff berlakunya fitur Sitanjak v2
+ * (Penilaian Akhir & Evaluasi) dalam format YYYY-MM-DD (WIB).
+ * Memprioritaskan `PENILAIAN_EFFECTIVE_DATE` / `SITANJAK_V2_EFFECTIVE_DATE`,
+ * dan fallback ke `ABSENSI_EFFECTIVE_DATE` bila tersedia.
+ */
+export function getSitanjakV2EffectiveDate(): string | null {
+  const candidates = [
+    process.env.PENILAIAN_EFFECTIVE_DATE,
+    process.env.SITANJAK_V2_EFFECTIVE_DATE,
+    process.env.ABSENSI_EFFECTIVE_DATE,
+  ];
+  for (const candidate of candidates) {
+    const raw = (candidate || "").trim();
+    if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      const parsed = parseDateIso(raw);
+      if (parsed) return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Menentukan apakah periode magang peserta sudah selesai sebelum tanggal rilis Sitanjak v2.
+ */
+export function isPesertaPreV2Period(
+  tanggalSelesaiMagang?: string | null,
+  v2EffectiveDate: string | null = getSitanjakV2EffectiveDate(),
+): boolean {
+  if (!v2EffectiveDate) return false;
+  const endIso = parseDateIso(tanggalSelesaiMagang);
+  if (!endIso) return false;
+  return endIso < v2EffectiveDate;
+}
+
+/**
  * Mengembalikan tanggal batas akhir hari yang sudah selesai / melewati cutoff 23.00 WIB.
  * Jika saat ini <= 23.00 WIB, batasnya adalah kemarin; jika > 23.00 WIB, batasnya adalah hari ini.
  */

@@ -8,6 +8,8 @@ import Absensi from "../models/Absensi";
 import {
   calculateFinalAttendanceScore,
   getPenilaianAkhirSchedule,
+  getSitanjakV2EffectiveDate,
+  isPesertaPreV2Period,
 } from "../utils/absensiScoring";
 import { createNotification } from "../services/notificationService";
 import { resolveManageScope } from "../utils/roleScope";
@@ -186,6 +188,10 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
         .json({ message: "Akses Admin Unit dengan formasi valid diperlukan." });
     }
 
+    const includePreV2 =
+      req.query?.includePreV2 === "1" || req.query?.includePreV2 === "true";
+    const v2EffectiveDate = getSitanjakV2EffectiveDate();
+
     const pendaftaranFilter: any = { status: "Disetujui" };
     if (!isAdminOrSuperadmin && !isAdminUnitOnly) {
       pendaftaranFilter["peserta.mentor"] = currentUserId;
@@ -273,7 +279,7 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
       }
     }
 
-    const resolvedUserIds = Array.from(
+    const rawTargetIds = Array.from(
       new Set(
         flatList
           .map((p) => p.userId || emailToUserId.get(p.email))
@@ -283,27 +289,74 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
       ),
     ).map((id) => new mongoose.Types.ObjectId(id));
 
-    const hasAnyTarget = resolvedUserIds.length > 0 || emails.length > 0;
-    const absensiMatchConditions: any[] = [];
-    if (resolvedUserIds.length > 0) {
-      absensiMatchConditions.push({ user: { $in: resolvedUserIds } });
-    }
-    if (emails.length > 0) {
-      absensiMatchConditions.push({ email: { $in: emails } });
-    }
-
-    const [penilaianList, laporanList, allAbsensiDocs, holidayConfig] = hasAnyTarget
-      ? await Promise.all([
-          PenilaianAkhir.find({
+    const penilaianList =
+      rawTargetIds.length > 0 || emails.length > 0
+        ? await PenilaianAkhir.find({
             $or: [
-              ...(resolvedUserIds.length > 0
-                ? [{ user: { $in: resolvedUserIds } }]
+              ...(rawTargetIds.length > 0
+                ? [{ user: { $in: rawTargetIds } }]
                 : []),
               ...(emails.length > 0
                 ? [{ pesertaEmail: { $in: emails } }]
                 : []),
             ],
-          }).lean(),
+          }).lean()
+        : [];
+
+    const penilaianByUserId = new Map<string, any>();
+    const penilaianByEmail = new Map<string, any>();
+    for (const pen of penilaianList as any[]) {
+      if (pen.user) penilaianByUserId.set(pen.user.toString(), pen);
+      if (pen.pesertaEmail)
+        penilaianByEmail.set(pen.pesertaEmail.toLowerCase(), pen);
+    }
+
+    const flatWithV2 = flatList.map((p) => {
+      const uid = p.userId || emailToUserId.get(p.email) || null;
+      const rawPen =
+        (uid && penilaianByUserId.get(uid)) ||
+        penilaianByEmail.get(p.email) ||
+        null;
+      const isPreV2 = isPesertaPreV2Period(
+        p.tanggalSelesaiMagang,
+        v2EffectiveDate,
+      );
+      return { p, uid, rawPen, isPreV2 };
+    });
+
+    const preV2Count = flatWithV2.filter(
+      (entry) => entry.isPreV2 && !entry.rawPen,
+    ).length;
+
+    const targetEntries = includePreV2
+      ? flatWithV2
+      : flatWithV2.filter(
+          (entry) => !entry.isPreV2 || Boolean(entry.rawPen),
+        );
+
+    const targetEmails = targetEntries.map((e) => e.p.email);
+    const resolvedUserIds = Array.from(
+      new Set(
+        targetEntries
+          .map((e) => e.uid)
+          .filter((id): id is string =>
+            Boolean(id && mongoose.Types.ObjectId.isValid(id)),
+          ),
+      ),
+    ).map((id) => new mongoose.Types.ObjectId(id));
+
+    const hasAnyTarget =
+      resolvedUserIds.length > 0 || targetEmails.length > 0;
+    const absensiMatchConditions: any[] = [];
+    if (resolvedUserIds.length > 0) {
+      absensiMatchConditions.push({ user: { $in: resolvedUserIds } });
+    }
+    if (targetEmails.length > 0) {
+      absensiMatchConditions.push({ email: { $in: targetEmails } });
+    }
+
+    const [laporanList, allAbsensiDocs, holidayConfig] = hasAnyTarget
+      ? await Promise.all([
           resolvedUserIds.length > 0
             ? LaporanAkhir.find({ user: { $in: resolvedUserIds } })
                 .select("user status")
@@ -315,18 +368,9 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
       : [
           [],
           [],
-          [],
           { holidayDates: new Set<string>(), overrideWorkdays: new Set<string>() },
         ];
     const { holidayDates, overrideWorkdays } = holidayConfig;
-
-    const penilaianByUserId = new Map<string, any>();
-    const penilaianByEmail = new Map<string, any>();
-    for (const pen of penilaianList as any[]) {
-      if (pen.user) penilaianByUserId.set(pen.user.toString(), pen);
-      if (pen.pesertaEmail)
-        penilaianByEmail.set(pen.pesertaEmail.toLowerCase(), pen);
-    }
 
     const laporanByUserId = new Map<string, string>();
     for (const lap of laporanList as any[]) {
@@ -350,13 +394,7 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
       }
     }
 
-    const items = flatList.map((p) => {
-      const uid = p.userId || emailToUserId.get(p.email) || null;
-      const rawPen =
-        (uid && penilaianByUserId.get(uid)) ||
-        penilaianByEmail.get(p.email) ||
-        null;
-
+    const items = targetEntries.map(({ p, uid, rawPen, isPreV2 }) => {
       const byEmailRecords = absensiDocsByEmail.get(p.email) || [];
       const byUidRecords = uid ? absensiDocsByUserId.get(uid) || [] : [];
       const mergedRecords = [...byEmailRecords, ...byUidRecords];
@@ -415,6 +453,7 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
         tanggalMulaiMagang: p.tanggalMulaiMagang,
         tanggalSelesaiMagang: p.tanggalSelesaiMagang,
         statusMagang: p.statusMagang,
+        isPreV2,
         mentorName: p.mentorName,
         mentorNip: p.mentorNip,
         laporanStatus: uid ? laporanByUserId.get(uid) || null : null,
@@ -431,6 +470,8 @@ export const getMentorPenilaianList = async (req: any, res: Response) => {
     );
 
     return res.json({
+      v2EffectiveDate,
+      preV2Count,
       summary: {
         totalPeserta: items.length,
         sudahDinilai: dinilaiItems.length,

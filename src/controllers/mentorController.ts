@@ -19,7 +19,9 @@ import {
   getHMinus3CutoffIso,
   getMissedCutoffDateWib,
   getPenilaianAkhirSchedule,
+  getSitanjakV2EffectiveDate,
   getWorkdaysInRange,
+  isPesertaPreV2Period,
   parseDateIso,
 } from "../utils/absensiScoring";
 
@@ -547,6 +549,7 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
       if (rec.email) updateAbsensiAcc(rec.email.toLowerCase(), rec);
     });
     const absensiEffectiveDate = getAbsensiEffectiveDate();
+    const v2EffectiveDate = getSitanjakV2EffectiveDate();
 
     const penilaianMap = new Map<string, any>();
     penilaianAkhirList.forEach((pen: any) => {
@@ -691,11 +694,16 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
         (emailLower && evaluasiByKey.get(emailLower)) ||
         null;
       const phase = resolveInternshipPhase(p, todayIso);
+      const isPreV2 = isPesertaPreV2Period(
+        p.tanggalSelesaiMagang,
+        v2EffectiveDate,
+      );
 
       return {
         ...p,
         userId: resolvedUserId,
         phase,
+        isPreV2,
         logbookStats,
         laporanAkhir,
         feedbackStats,
@@ -715,12 +723,15 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
     const absensiBelumHariIni = sedangMagangList.filter(
       (p) => p.absensiStats.todayStatus === "belum",
     ).length;
-    const dinilaiPeserta = enrichedPeserta.filter((p) =>
+    const penilaianScopePeserta = enrichedPeserta.filter(
+      (p) => !p.isPreV2 || Boolean(p.penilaianAkhir),
+    );
+    const dinilaiPeserta = penilaianScopePeserta.filter((p) =>
       Boolean(p.penilaianAkhir),
     );
     const penilaianAkhirSudah = dinilaiPeserta.length;
     const penilaianAkhirBelum =
-      enrichedPeserta.length - penilaianAkhirSudah;
+      penilaianScopePeserta.length - penilaianAkhirSudah;
     const penilaianAkhirRataRata =
       penilaianAkhirSudah > 0
         ? Number(
@@ -786,10 +797,10 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
       penilaianAkhirSudah,
       penilaianAkhirBelum,
       penilaianAkhirRataRata,
-      penilaianSiapDinilai: enrichedPeserta.filter(
+      penilaianSiapDinilai: penilaianScopePeserta.filter(
         (p) => !p.penilaianAkhir && p.penilaianSchedule.canRate,
       ).length,
-      penilaianBelumWaktunya: enrichedPeserta.filter(
+      penilaianBelumWaktunya: penilaianScopePeserta.filter(
         (p) => !p.penilaianAkhir && p.penilaianSchedule.reason === "too_early",
       ).length,
       evaluasiMenunggu: enrichedPeserta.filter(
@@ -801,7 +812,9 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
       evaluasiDisetujui: enrichedPeserta.filter(
         (p) => p.evaluasi?.status === "Disetujui",
       ).length,
-      evaluasiBelumMengisi: enrichedPeserta.filter((p) => !p.evaluasi).length,
+      evaluasiBelumMengisi: enrichedPeserta.filter(
+        (p) => !p.evaluasi && !p.isPreV2,
+      ).length,
     };
 
     res.json({

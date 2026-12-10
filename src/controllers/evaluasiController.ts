@@ -5,6 +5,10 @@ import Pendaftaran from "../models/pendaftaran";
 import User from "../models/User";
 import { resolveKategoriMagang } from "../utils/pesertaKategori";
 import { createNotification } from "../services/notificationService";
+import {
+  getSitanjakV2EffectiveDate,
+  isPesertaPreV2Period,
+} from "../utils/absensiScoring";
 import { resolveManageScope } from "../utils/roleScope";
 import { isMatchingMentorFormasi } from "../utils/formasiMentor";
 import { normalizePengujianSubBagian } from "../utils/unitScope";
@@ -377,6 +381,10 @@ export const getManageEvaluasiList = async (req: any, res: Response) => {
         .json({ message: "Akses Admin Unit dengan formasi valid diperlukan." });
     }
 
+    const includePreV2 =
+      req.query?.includePreV2 === "1" || req.query?.includePreV2 === "true";
+    const v2EffectiveDate = getSitanjakV2EffectiveDate();
+
     const pendaftaranFilter: any = { status: "Disetujui" };
     if (!isAdminOrSuperadmin && !isAdminUnitOnly) {
       pendaftaranFilter["peserta.mentor"] = currentUserId;
@@ -496,16 +504,29 @@ export const getManageEvaluasiList = async (req: any, res: Response) => {
       if (ev.email) evalByEmail.set(String(ev.email).toLowerCase(), normalized);
     }
 
-    const items = flatList.map((p) => {
+    const rawItems = flatList.map((p) => {
       const uid = p.userId || emailToUserId.get(p.email) || null;
       const ev =
         (uid && evalByUserId.get(uid)) || evalByEmail.get(p.email) || null;
+      const isPreV2 = isPesertaPreV2Period(
+        p.tanggalSelesaiMagang,
+        v2EffectiveDate,
+      );
       return {
         ...p,
         userId: uid,
+        isPreV2,
         evaluasi: ev,
       };
     });
+
+    const preV2Count = rawItems.filter(
+      (i) => i.isPreV2 && !i.evaluasi,
+    ).length;
+
+    const items = includePreV2
+      ? rawItems
+      : rawItems.filter((i) => !i.isPreV2 || Boolean(i.evaluasi));
 
     const summary = {
       totalPeserta: items.length,
@@ -515,7 +536,7 @@ export const getManageEvaluasiList = async (req: any, res: Response) => {
       disetujui: items.filter((i) => i.evaluasi?.status === "Disetujui").length,
     };
 
-    return res.json({ summary, items });
+    return res.json({ v2EffectiveDate, preV2Count, summary, items });
   } catch (err) {
     console.error("[GET MANAGE EVALUASI ERROR]", err);
     return res
