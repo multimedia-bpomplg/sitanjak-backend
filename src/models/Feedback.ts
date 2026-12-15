@@ -94,6 +94,18 @@ const FeedbackSchema = new mongoose.Schema(
         required: true,
       },
     },
+
+    /* ===== VISIBILITAS TESTIMONI LANDING PAGE ===== */
+    showOnLanding: {
+      type: Boolean,
+      default: false,
+    },
+
+    landingTextSource: {
+      type: String,
+      enum: ["auto", "bpom", "mentor"],
+      default: "auto",
+    },
   },
   { timestamps: true },
 );

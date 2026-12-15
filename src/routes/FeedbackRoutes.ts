@@ -8,6 +8,7 @@ import {
   respondFeedback,
   getAllFeedback,
   getFeedbackDetail,
+  getPublicFeedbackTestimonials,
   sendFeedbackToMentor,
   updateFeedbackRevisi,
 } from "../controllers/feedbackController";
@@ -15,6 +16,9 @@ import { authMiddleware } from "../middlewares/auth.middleware";
 import { roleMiddleware } from "../middlewares/role.middleware";
 
 const router = Router();
+
+/* ================= PUBLIC LANDING ================= */
+router.get("/public", getPublicFeedbackTestimonials);
 
 /* ================= PESERTA ================= */
 router.post("/", authMiddleware, createFeedback);

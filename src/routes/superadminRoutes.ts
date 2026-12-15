@@ -65,6 +65,7 @@ import {
   getFeedbackByUser,
   getFeedbackDetail,
   getPesertaFeedbackSummary,
+  updateFeedbackLandingVisibility,
 } from "../controllers/superadminFeedbackController";
 import { downloadAllFeedbackPDF } from "../controllers/superadminFeedbackPDFController";
 import { coreGatewayGuard } from "../middlewares/coreGateway.guard";
@@ -403,6 +404,13 @@ router.post(
   authMiddleware,
   roleMiddleware(["admin", "superadmin"]),
   downloadAllFeedbackPDF,
+);
+
+router.patch(
+  "/feedback/:id/landing-visibility",
+  authMiddleware,
+  roleMiddleware(["admin", "superadmin"]),
+  updateFeedbackLandingVisibility,
 );
 
 /* ================= UPDATE STATUS MAGANG ================= */

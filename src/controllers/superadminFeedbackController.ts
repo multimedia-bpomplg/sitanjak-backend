@@ -61,6 +61,8 @@ export const getAllFeedback = async (req: any, res: Response) => {
 
       return {
         ...fbObj,
+        showOnLanding: Boolean(fbObj.showOnLanding),
+        landingTextSource: fbObj.landingTextSource || "auto",
         mentor: assignedMentor,
       };
     });
@@ -69,6 +71,56 @@ export const getAllFeedback = async (req: any, res: Response) => {
   } catch (err) {
     console.error("[GET ALL FEEDBACK]", err);
     res.status(500).json({ message: "Gagal mengambil data feedback" });
+  }
+};
+
+/* ================= TOGGLE VISIBILITAS TESTIMONI LANDING PAGE ================= */
+export const updateFeedbackLandingVisibility = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const { id } = req.params;
+    const { showOnLanding, landingTextSource } = req.body || {};
+
+    if (typeof showOnLanding !== "boolean") {
+      return res.status(400).json({
+        message: "Nilai showOnLanding harus berupa boolean (true/false)",
+      });
+    }
+
+    const updatePayload: Record<string, unknown> = { showOnLanding };
+    if (
+      landingTextSource === "auto" ||
+      landingTextSource === "bpom" ||
+      landingTextSource === "mentor"
+    ) {
+      updatePayload.landingTextSource = landingTextSource;
+    }
+
+    const updated = await Feedback.findByIdAndUpdate(
+      id,
+      { $set: updatePayload },
+      { new: true },
+    )
+      .select("_id showOnLanding landingTextSource")
+      .lean();
+
+    if (!updated) {
+      return res.status(404).json({ message: "Feedback tidak ditemukan" });
+    }
+
+    return res.json({
+      message: showOnLanding
+        ? "Feedback ditampilkan di Landing Page"
+        : "Feedback disembunyikan dari Landing Page",
+      feedback: updated,
+    });
+  } catch (err) {
+    console.error("[UPDATE FEEDBACK LANDING VISIBILITY]", err);
+    return res
+      .status(500)
+      .json({ message: "Gagal memperbarui visibilitas testimoni" });
   }
 };
 
