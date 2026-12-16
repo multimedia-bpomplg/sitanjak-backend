@@ -43,7 +43,10 @@ import {
   superadminApproveLogbook,
   enableMissedDay,
 } from "../controllers/superadminLogbookController";
-import { getPesertaDisetujui } from "../controllers/superadminPesertaController";
+import {
+  getPesertaDisetujui,
+  updatePesertaDisetujui,
+} from "../controllers/superadminPesertaController";
 import {
   getAllLaporanAkhir,
   getLaporanAkhirById,
@@ -316,6 +319,13 @@ router.get(
   authMiddleware,
   roleMiddleware(["admin", "superadmin"]),
   getPesertaDisetujui,
+);
+
+router.put(
+  "/pendaftaran/:pendaftaranId/peserta/:pesertaId",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  updatePesertaDisetujui,
 );
 
 /* ================= LAPORAN AKHIR ================= */

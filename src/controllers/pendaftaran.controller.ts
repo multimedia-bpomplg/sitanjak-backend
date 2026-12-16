@@ -21,8 +21,14 @@ import {
 import { sendWhatsapp } from "../utils/sendWhatsapp";
 import { sendWhatsappGroup } from "../utils/whatsappClient";
 import { createNotification } from "../services/notificationService";
-import { resolveKategoriMagang } from "../utils/pesertaKategori";
+import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
 import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import {
+  findLinkedPesertaUser,
+  normalizeEmail,
+  syncPesertaUserAndEmailReferences,
+  validatePesertaEmailChange,
+} from "../utils/pesertaSync";
 
 /* ================= TYPE UNTUK MULTER ================= */
 interface MulterRequest extends Request {
@@ -961,34 +967,160 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Pendaftaran tidak ditemukan" });
     }
 
+    if (peserta.length !== data.peserta.length) {
+      return res.status(400).json({
+        message: "Jumlah peserta tidak sesuai dengan data pendaftaran",
+      });
+    }
+
     const todayIso = new Date().toLocaleDateString("en-CA", {
       timeZone: "Asia/Jakarta",
     });
 
+    const isIsoDate = (val?: string) => /^\d{4}-\d{2}-\d{2}$/.test(String(val || "").trim());
+
+    // Validasi seluruh peserta terlebih dahulu sebelum menyimpan & sinkronisasi
+    const syncQueue: Array<{
+      oldEmail: string;
+      newEmail: string;
+      linkedUserId?: unknown;
+      nama: string;
+      wa: string;
+      nim: string;
+      nisn: string;
+      jurusan: string;
+      kategoriMagang: "PKPA" | "Reguler";
+      asalJenis: string;
+    }> = [];
+
+    for (let idx = 0; idx < peserta.length; idx++) {
+      const p = peserta[idx];
+      const existing = data.peserta[idx] as any;
+      const label = p?.nama || existing?.nama || `Peserta ke-${idx + 1}`;
+
+      const oldMulai = String(existing?.tanggalMulaiMagang || "").trim();
+      const oldSelesai = String(existing?.tanggalSelesaiMagang || "").trim();
+      const newMulai = String(p?.tanggalMulaiMagang ?? oldMulai).trim();
+      const newSelesai = String(p?.tanggalSelesaiMagang ?? oldSelesai).trim();
+
+      if (!isIsoDate(newMulai)) {
+        return res.status(400).json({
+          message: `Format tanggal mulai magang ${label} tidak valid (wajib YYYY-MM-DD).`,
+        });
+      }
+
+      if (oldSelesai && newSelesai !== oldSelesai) {
+        return res.status(400).json({
+          message: `Tanggal selesai magang (${label}) tidak dapat diubah. Perubahan periode hanya untuk tanggal awal mulai magang.`,
+        });
+      }
+
+      if (oldMulai && newMulai !== oldMulai) {
+        const isAlreadyFinished =
+          (oldSelesai && todayIso > oldSelesai) ||
+          existing?.statusMagang === "Selesai Magang" ||
+          existing?.statusMagang === "Selesai";
+        if (isAlreadyFinished) {
+          return res.status(400).json({
+            message: `Tanggal mulai magang ${label} tidak dapat diubah karena masa magang sudah selesai.`,
+          });
+        }
+        if (newMulai < oldMulai) {
+          return res.status(400).json({
+            message: `Tanggal mulai magang ${label} hanya dapat digeser maju dari tanggal awal (${oldMulai}), tidak bisa dimundurkan.`,
+          });
+        }
+        if (oldSelesai && newMulai > oldSelesai) {
+          return res.status(400).json({
+            message: `Tanggal mulai magang ${label} (${newMulai}) tidak boleh melewati tanggal selesai (${oldSelesai}).`,
+          });
+        }
+      }
+
+      const oldEmail = normalizeEmail(existing?.email);
+      const newEmail = normalizeEmail(p?.email ?? existing?.email);
+      const linkedUser = await findLinkedPesertaUser(existing?.user, oldEmail);
+      const siblingEmails = peserta
+        .filter((_: any, j: number) => j !== idx)
+        .map((s: any) => String(s?.email || ""));
+
+      const emailCheck = await validatePesertaEmailChange({
+        newEmail,
+        oldEmail,
+        linkedUserId: linkedUser ? String(linkedUser._id) : undefined,
+        siblingEmails,
+      });
+      if (!emailCheck.ok) {
+        return res.status(400).json({ message: emailCheck.message });
+      }
+
+      const jurusanVal = String(p?.jurusan ?? existing?.jurusan ?? "").trim();
+      const asalJenisVal = String(
+        p?.asal?.jenis ?? existing?.asal?.jenis ?? "Universitas",
+      ).trim();
+
+      syncQueue.push({
+        oldEmail,
+        newEmail,
+        linkedUserId: existing?.user,
+        nama: String(p?.nama ?? existing?.nama ?? "").trim(),
+        wa: String(p?.wa ?? existing?.wa ?? "").trim(),
+        nim: String(p?.nim ?? existing?.nim ?? "").trim(),
+        nisn: String(p?.nisn ?? existing?.nisn ?? "").trim(),
+        jurusan: jurusanVal,
+        kategoriMagang: isPkpaJurusan(jurusanVal) ? "PKPA" : "Reguler",
+        asalJenis: asalJenisVal,
+      });
+    }
+
+    const syncedIds = await Promise.all(
+      syncQueue.map((item) => syncPesertaUserAndEmailReferences(item)),
+    );
+
     const normalizedPeserta = peserta.map((p: any, idx: number) => {
-      const existing = data.peserta[idx];
+      const existing = data.peserta[idx] as any;
+      const baseObj =
+        typeof existing?.toObject === "function"
+          ? existing.toObject()
+          : { ...existing };
+
       const rawMentor = p?.mentor;
       const mentorId =
         rawMentor && typeof rawMentor === "object"
           ? rawMentor._id
           : rawMentor || existing?.mentor;
 
+      const fixedMulai = String(
+        p?.tanggalMulaiMagang ?? existing?.tanggalMulaiMagang ?? "",
+      ).trim();
+      const fixedSelesai = String(existing?.tanggalSelesaiMagang || "").trim();
+
       let statusMagang = p?.statusMagang || existing?.statusMagang || "Menunggu";
-      if (data.status === "Disetujui") {
+      if (data.status === "Disetujui" && existing?.statusMagang !== "Tidak Magang") {
         const computed = computeStatusMagangByDate(
-          p?.tanggalMulaiMagang ?? undefined,
-          p?.tanggalSelesaiMagang ?? undefined,
+          fixedMulai || undefined,
+          fixedSelesai || undefined,
           todayIso,
         );
         if (computed !== "Menunggu") statusMagang = computed;
       }
 
+      const syncMeta = syncQueue[idx];
+      const syncedUserId = syncedIds[idx]?.syncedUserId;
+
       return {
+        ...baseObj,
         ...p,
-        kategoriMagang: resolveKategoriMagang(
-          p?.jurusan ?? existing?.jurusan,
-          p?.kategoriMagang ?? existing?.kategoriMagang,
-        ),
+        user: baseObj.user || syncedUserId || undefined,
+        nama: syncMeta.nama || baseObj.nama,
+        email: syncMeta.newEmail || baseObj.email,
+        wa: syncMeta.wa || baseObj.wa,
+        jurusan: syncMeta.jurusan,
+        nim: syncMeta.nim,
+        nisn: syncMeta.nisn,
+        tanggalMulaiMagang: fixedMulai,
+        tanggalSelesaiMagang: fixedSelesai,
+        kategoriMagang: syncMeta.kategoriMagang,
         mentor: mentorId || undefined,
         statusMagang,
       };
@@ -1006,6 +1138,195 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(500).json({
       message: "Gagal mengupdate data",
+      error: err.message,
+    });
+  }
+};
+
+export const recreatePesertaAccounts = async (req: Request, res: Response) => {
+  try {
+    const rawEmails: unknown = req.body?.emails;
+    const targetEmailSet = new Set(
+      Array.isArray(rawEmails)
+        ? rawEmails
+            .map((item) => normalizeEmail(String(item || "")))
+            .filter(Boolean)
+        : [],
+    );
+
+    if (targetEmailSet.size === 0) {
+      return res.status(400).json({
+        message: "Minimal satu email peserta wajib dipilih.",
+      });
+    }
+
+    const data = await Pendaftaran.findById(req.params.id);
+    if (!data) {
+      return res.status(404).json({ message: "Pendaftaran tidak ditemukan" });
+    }
+
+    if (data.status === "Ditolak") {
+      return res.status(400).json({
+        message: "Tidak dapat membuat akun ulang untuk pendaftaran yang ditolak.",
+      });
+    }
+
+    const rolePeserta = await Role.findOne({ name: "peserta" });
+    if (!rolePeserta) {
+      return res.status(500).json({
+        message: "Role peserta belum tersedia",
+      });
+    }
+
+    const targets = data.peserta.filter((p: any) =>
+      targetEmailSet.has(normalizeEmail(p.email)),
+    );
+
+    if (targets.length === 0) {
+      return res.status(404).json({
+        message: "Tidak ada peserta yang cocok dengan email yang dipilih.",
+      });
+    }
+
+    const results: Array<{
+      nama: string;
+      email: string;
+      action: "created" | "recreated" | "failed";
+      emailSent: boolean;
+      message?: string;
+      user?: { _id: string; name: string; email: string; status: string };
+    }> = [];
+
+    for (const peserta of targets as any[]) {
+      const targetEmail = normalizeEmail(peserta.email);
+      if (!targetEmail) continue;
+
+      try {
+        const linkedUser = await findLinkedPesertaUser(
+          peserta.user,
+          targetEmail,
+        );
+        const plainPassword = generateStrongPassword(10);
+        const hashedPassword = await bcrypt.hash(plainPassword, 10);
+        const jenjangPendidikan =
+          peserta.asal?.jenis === "SMK" ? "SMA/SMK" : "Mahasiswa";
+        const kategoriMagang = isPkpaJurusan(peserta.jurusan)
+          ? "PKPA"
+          : "Reguler";
+
+        let savedUser: any;
+        let action: "created" | "recreated";
+
+        if (linkedUser) {
+          linkedUser.name = String(peserta.nama || linkedUser.name || "").trim();
+          linkedUser.email = targetEmail;
+          linkedUser.password = hashedPassword;
+          linkedUser.status = "Aktif";
+          linkedUser.jurusan = String(peserta.jurusan || "").trim();
+          linkedUser.kategoriMagang = kategoriMagang;
+          linkedUser.nim = String(peserta.nim || "").trim();
+          linkedUser.nisn = String(peserta.nisn || "").trim();
+          linkedUser.jenjangPendidikan = jenjangPendidikan;
+          linkedUser.wa = String(peserta.wa || "").trim();
+          linkedUser.passwordChangedAt = undefined;
+
+          const hasPesertaRole = (linkedUser.roles || []).some(
+            (r: any) => String(r) === String(rolePeserta._id),
+          );
+          if (!hasPesertaRole) {
+            linkedUser.roles = [...(linkedUser.roles || []), rolePeserta._id];
+          }
+
+          savedUser = await linkedUser.save();
+          action = "recreated";
+        } else {
+          savedUser = await User.create({
+            name: String(peserta.nama || "").trim(),
+            email: targetEmail,
+            password: hashedPassword,
+            roles: [rolePeserta._id],
+            status: "Aktif",
+            jurusan: String(peserta.jurusan || "").trim(),
+            kategoriMagang,
+            nim: String(peserta.nim || "").trim(),
+            nisn: String(peserta.nisn || "").trim(),
+            jenjangPendidikan,
+            wa: String(peserta.wa || "").trim(),
+          });
+          action = "created";
+        }
+
+        peserta.user = savedUser._id;
+
+        let emailSent = false;
+        try {
+          await sendEmail({
+            to: targetEmail,
+            subject: "Akun Magang Anda Telah Dibuat",
+            html: pesertaEmailTemplate({
+              name: savedUser.name,
+              email: targetEmail,
+              password: plainPassword,
+            }),
+          });
+          emailSent = true;
+        } catch (mailErr) {
+          console.error(
+            `❌ Akun dibuat/diperbarui, tetapi gagal kirim email kredensial ke ${targetEmail}`,
+            mailErr,
+          );
+        }
+
+        results.push({
+          nama: savedUser.name,
+          email: targetEmail,
+          action,
+          emailSent,
+          user: {
+            _id: String(savedUser._id),
+            name: savedUser.name,
+            email: savedUser.email,
+            status: savedUser.status,
+          },
+        });
+      } catch (err: any) {
+        console.error(`[RECREATE AKUN PESERTA] ${targetEmail}:`, err);
+        results.push({
+          nama: peserta.nama || targetEmail,
+          email: targetEmail,
+          action: "failed",
+          emailSent: false,
+          message: err?.message || "Gagal membuat akun ulang",
+        });
+      }
+    }
+
+    await data.save();
+    await data.populate("peserta.mentor", "name email posisiMentor");
+
+    const successCount = results.filter((r) => r.action !== "failed").length;
+    const emailSentCount = results.filter((r) => r.emailSent).length;
+    const failedCount = results.filter((r) => r.action === "failed").length;
+
+    if (successCount === 0) {
+      return res.status(500).json({
+        message: "Gagal membuat akun ulang untuk seluruh peserta yang dipilih.",
+        results,
+      });
+    }
+
+    return res.json({
+      message: `${successCount} akun peserta berhasil dibuat ulang (${emailSentCount} email kredensial terkirim${failedCount > 0 ? `, ${failedCount} gagal` : ""}).`,
+      data,
+      results,
+      successCount,
+      emailSentCount,
+      failedCount,
+    });
+  } catch (err: any) {
+    console.error("[RECREATE PESERTA ACCOUNTS]", err);
+    return res.status(500).json({
+      message: "Gagal membuat akun ulang peserta",
       error: err.message,
     });
   }

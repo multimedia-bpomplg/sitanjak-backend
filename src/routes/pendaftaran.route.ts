@@ -11,6 +11,7 @@ import {
   setMentorPeserta,
   deletePendaftaran,
   updatePendaftaranData,
+  recreatePesertaAccounts,
 } from "../controllers/pendaftaran.controller";
 import { authMiddleware } from "../middlewares/auth.middleware";
 import { roleMiddleware } from "../middlewares/role.middleware";
@@ -70,6 +71,13 @@ router.put(
   authMiddleware,
   roleMiddleware(["superadmin"]),
   updatePendaftaranData,
+);
+
+router.post(
+  "/:id/recreate-accounts",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  recreatePesertaAccounts,
 );
 
 export default router;
