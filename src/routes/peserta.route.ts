@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { authMiddleware } from "../middlewares/auth.middleware";
+import { roleMiddleware } from "../middlewares/role.middleware";
 import {
   getPesertaMe,
   gantiPasswordPeserta,
@@ -8,8 +9,13 @@ import {
 
 const router = Router();
 
-router.get("/me", authMiddleware, getPesertaMe);
-router.put("/lengkapi-profil", authMiddleware, lengkapiProfilPeserta);
+router.get("/me", authMiddleware, roleMiddleware(["peserta"]), getPesertaMe);
+router.put(
+  "/lengkapi-profil",
+  authMiddleware,
+  roleMiddleware(["peserta"]),
+  lengkapiProfilPeserta,
+);
 router.put("/ganti-password", authMiddleware, gantiPasswordPeserta);
 
 export default router;

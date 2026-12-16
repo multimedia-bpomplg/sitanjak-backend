@@ -75,6 +75,13 @@ export const getPesertaMe = async (req: any, res: Response) => {
 ====================================================== */
 export const lengkapiProfilPeserta = async (req: any, res: Response) => {
   try {
+    const reqRoles = Array.isArray(req.user?.roles) ? req.user.roles : [];
+    if (!reqRoles.includes("peserta")) {
+      return res.status(403).json({
+        message: "Hanya akun peserta yang dapat melengkapi profil peserta.",
+      });
+    }
+
     const userId = req.user.id;
     const user = await User.findById(userId);
     if (!user) {
