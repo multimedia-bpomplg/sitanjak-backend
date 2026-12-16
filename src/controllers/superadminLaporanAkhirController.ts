@@ -14,7 +14,7 @@ export const getAllLaporanAkhir = async (req: any, res: Response) => {
         .sort({ createdAt: -1 }),
       Pendaftaran.find({ status: "Disetujui" })
         .select(
-          "peserta.user peserta.email peserta.mentor peserta.posisi peserta.jurusan peserta.asal",
+          "peserta.user peserta.email peserta.mentor peserta.posisi peserta.jurusan peserta.asal peserta.tanggalMulaiMagang peserta.tanggalSelesaiMagang",
         )
         .populate("peserta.mentor", "name email")
         .lean(),
@@ -25,6 +25,8 @@ export const getAllLaporanAkhir = async (req: any, res: Response) => {
       posisi?: string;
       jurusan?: string;
       asal?: { jenis?: string; nama?: string } | null;
+      tanggalMulaiMagang?: string;
+      tanggalSelesaiMagang?: string;
     };
 
     const metaByUserId = new Map<string, PesertaLaporanMeta>();
@@ -45,6 +47,8 @@ export const getAllLaporanAkhir = async (req: any, res: Response) => {
           posisi: ps?.posisi || undefined,
           jurusan: ps?.jurusan || undefined,
           asal: ps?.asal || null,
+          tanggalMulaiMagang: ps?.tanggalMulaiMagang || "",
+          tanggalSelesaiMagang: ps?.tanggalSelesaiMagang || "",
         };
 
         if (ps?.user) metaByUserId.set(ps.user.toString(), meta);
@@ -73,6 +77,8 @@ export const getAllLaporanAkhir = async (req: any, res: Response) => {
         posisi: matchedMeta?.posisi,
         jurusan: matchedMeta?.jurusan,
         asal: matchedMeta?.asal || null,
+        tanggalMulaiMagang: matchedMeta?.tanggalMulaiMagang || "",
+        tanggalSelesaiMagang: matchedMeta?.tanggalSelesaiMagang || "",
       };
     });
 

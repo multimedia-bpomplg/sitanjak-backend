@@ -1,5 +1,9 @@
 import { Request, Response } from "express";
 import Role from "../models/Role";
+import {
+  getJenisInstansiLookup,
+  normalizeNameKey,
+} from "../services/instansiService";
 import User from "../models/User";
 import Pendaftaran from "../models/pendaftaran";
 import { isMatchingMentorFormasi } from "../utils/formasiMentor";
@@ -170,22 +174,27 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
     const newEmail = normalizeEmail(req.body?.email ?? "");
     const wa = String(req.body?.wa ?? "").trim();
     const jurusan = String(req.body?.jurusan ?? "").trim();
+    const jenisMap = await getJenisInstansiLookup();
     const asalJenisRaw = String(
       req.body?.asal?.jenis ?? existing.asal?.jenis ?? "Universitas",
     ).trim();
-    const asalJenis = ["Universitas", "SMK", "Instansi"].includes(asalJenisRaw)
-      ? asalJenisRaw
-      : "Universitas";
+    const matchedJenisCfg = jenisMap.get(normalizeNameKey(asalJenisRaw));
+    const asalJenis = matchedJenisCfg?.kode || asalJenisRaw || "Universitas";
     const asalNama = String(req.body?.asal?.nama ?? "").trim();
     const rawNim = String(req.body?.nim ?? "").trim();
     const rawNisn = String(req.body?.nisn ?? "").trim();
     const posisiInput = String(req.body?.posisi ?? existing.posisi ?? "").trim();
     const subPosisiInput = String(req.body?.subPosisi ?? "").trim();
 
-    if (!nama || !newEmail || !wa || !asalNama || !jurusan) {
+    const mustRequireJurusan = matchedJenisCfg
+      ? matchedJenisCfg.requireJurusan
+      : asalJenis !== "Instansi";
+
+    if (!nama || !newEmail || !wa || !asalNama || (mustRequireJurusan && !jurusan)) {
       return res.status(400).json({
-        message:
-          "Nama lengkap, email, WhatsApp, asal instansi/sekolah, dan jurusan wajib diisi.",
+        message: mustRequireJurusan
+          ? "Nama lengkap, email, WhatsApp, asal instansi/sekolah, dan jurusan wajib diisi."
+          : "Nama lengkap, email, WhatsApp, dan asal instansi wajib diisi.",
       });
     }
 
@@ -223,8 +232,12 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
       return res.status(400).json({ message: posisiResult.message });
     }
 
-    const nim = asalJenis === "SMK" ? "" : rawNim;
-    const nisn = asalJenis === "SMK" ? rawNisn : "";
+    const isSiswaGroup =
+      matchedJenisCfg?.jenjangDefault === "SMA/SMK" ||
+      asalJenis.trim().toUpperCase() === "SMK" ||
+      asalJenis.trim().toUpperCase() === "SMA";
+    const nim = isSiswaGroup ? "" : rawNim;
+    const nisn = isSiswaGroup ? rawNisn : "";
     const kategoriMagang = isPkpaJurusan(jurusan) ? "PKPA" : "Reguler";
 
     let mentorCleared = false;

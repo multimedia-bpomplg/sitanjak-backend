@@ -5,6 +5,10 @@ import { sendEmail } from "../utils/sendEmail";
 import { passwordChangedEmail } from "../utils/ALERTEmail";
 import Pendaftaran from "../models/pendaftaran";
 import { resolveKategoriMagang } from "../utils/pesertaKategori";
+import {
+  getJenisInstansiLookup,
+  normalizeNameKey,
+} from "../services/instansiService";
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -114,10 +118,18 @@ export const lengkapiProfilPeserta = async (req: any, res: Response) => {
       }
     }
 
+    const jenisMap = await getJenisInstansiLookup();
+    const matchedJenisCfg = jenisMap.get(normalizeNameKey(matchedAsalJenis));
+
     let jenjang: "Mahasiswa" | "SMA/SMK" | "" = "";
-    if (matchedAsalJenis === "Universitas") {
+    if (matchedJenisCfg?.jenjangDefault) {
+      jenjang = matchedJenisCfg.jenjangDefault;
+    } else if (matchedAsalJenis === "Universitas") {
       jenjang = "Mahasiswa";
-    } else if (matchedAsalJenis === "SMK") {
+    } else if (
+      matchedAsalJenis === "SMK" ||
+      matchedAsalJenis.toUpperCase() === "SMA"
+    ) {
       jenjang = "SMA/SMK";
     } else {
       const rawJenjang = String(req.body?.jenjangPendidikan || "").trim();

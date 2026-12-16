@@ -1188,6 +1188,8 @@ export const getUnitLaporanAkhir = async (req: any, res: Response) => {
           subPosisi: meta.subPosisi || "",
           jurusan: meta.jurusan,
           asal: meta.asal,
+          tanggalMulaiMagang: meta.tanggalMulaiMagang || "",
+          tanggalSelesaiMagang: meta.tanggalSelesaiMagang || "",
         };
       })
       .filter(Boolean);

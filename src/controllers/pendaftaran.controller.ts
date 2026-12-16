@@ -22,6 +22,11 @@ import { sendWhatsapp } from "../utils/sendWhatsapp";
 import { sendWhatsappGroup } from "../utils/whatsappClient";
 import { createNotification } from "../services/notificationService";
 import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
+import {
+  captureManualInstansiSubmissions,
+  getJenisInstansiLookup,
+  normalizeNameKey,
+} from "../services/instansiService";
 import { isMatchingMentorFormasi } from "../utils/formasiMentor";
 import {
   collectDuplicatePesertaUserIds,
@@ -307,13 +312,21 @@ export const createPendaftaran = async (req: Request, res: Response) => {
       });
     }
 
+    const jenisMap = await getJenisInstansiLookup();
+
     const pesertaFix = pesertaRaw.map((p, i) => {
+      const jenisKey = normalizeNameKey(p.asalJenis);
+      const jenisCfg = jenisKey ? jenisMap.get(jenisKey) : undefined;
+      const mustRequireJurusan = jenisCfg
+        ? jenisCfg.requireJurusan
+        : p.asalJenis !== "Instansi";
+
       if (
         !p.nama ||
         !p.posisi ||
         !p.asalJenis ||
         !p.asalNama ||
-        (p.asalJenis !== "Instansi" && !p.jurusan) ||
+        (mustRequireJurusan && !p.jurusan) ||
         !p.tanggalMulaiMagang ||
         !p.tanggalSelesaiMagang ||
         !p.tempatLahir ||
@@ -389,6 +402,11 @@ export const createPendaftaran = async (req: Request, res: Response) => {
       jumlahPeserta: jumlahFix,
       peserta: pesertaFix,
       suratPengantar: `surat-pengantar/${req.file.filename}`,
+    });
+
+    /* ===== CATAT USULAN INSTANSI / JURUSAN BARU DARI PESERTA ===== */
+    captureManualInstansiSubmissions(pesertaFix).catch((err) => {
+      console.error("[CAPTURE INSTANSI PESERTA WARN]", err);
     });
 
     /* ================= NOTIFIKASI IN-APP SYSTEM ================= */

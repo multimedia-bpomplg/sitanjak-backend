@@ -13,6 +13,7 @@ import { autoNonaktifPeserta } from "./jobs/autoNonaktifPeserta";
 import { reminderAbsenPulangJob } from "./jobs/reminderAbsenPulang";
 import { autoApproveLogbookJob } from "./jobs/autoApproveLogbook";
 import { ensureDefaultHolidaysSeeded } from "./services/holidayService";
+import { ensureDefaultInstansiSeeded } from "./services/instansiService";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -63,6 +64,9 @@ app.listen(PORT, async () => {
 
     /* SEED DEFAULT HOLIDAYS (JIKA KOSONG) */
     await ensureDefaultHolidaysSeeded();
+
+    /* SEED DEFAULT INSTANSI & JURUSAN (JIKA KOSONG) */
+    await ensureDefaultInstansiSeeded();
 
     /* START CRON JOB */
     autoNonaktifPeserta();

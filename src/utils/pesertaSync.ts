@@ -223,8 +223,11 @@ export async function syncPesertaUserAndEmailReferences(params: {
     userDoc.nisn = params.nisn;
     userDoc.jurusan = params.jurusan;
     userDoc.kategoriMagang = params.kategoriMagang;
+    const upperAsal = String(params.asalJenis || "").trim().toUpperCase();
     userDoc.jenjangPendidikan =
-      params.asalJenis === "SMK" ? "SMA/SMK" : "Mahasiswa";
+      upperAsal === "SMK" || upperAsal === "SMA" || upperAsal === "SMA/SMK"
+        ? "SMA/SMK"
+        : "Mahasiswa";
     if (newEmail && newEmail !== normalizeEmail(userDoc.email)) {
       userDoc.email = newEmail;
     }

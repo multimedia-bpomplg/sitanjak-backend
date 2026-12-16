@@ -29,6 +29,7 @@ import profilSettingRoutes from "./profilSettingRoutes";
 import footerSettingRoutes from "./footerSettingRoutes";
 import galleryRoutes from "./galleryRoutes";
 import developerRoutes from "./developerRoutes";
+import instansiRoutes from "./instansi.route";
 
 const router = Router();
 
@@ -69,5 +70,6 @@ router.use("/profil-setting", profilSettingRoutes);
 router.use("/footer-setting", footerSettingRoutes);
 router.use("/gallery", galleryRoutes);
 router.use("/dev-panel", developerRoutes);
+router.use("/instansi", instansiRoutes);
 
 export default router;
