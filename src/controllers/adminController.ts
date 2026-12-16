@@ -111,25 +111,16 @@ async function createPrivilegedAccount(
         ? `Admin Unit (${unitFormasi})`
         : roleLabel;
 
-    let emailSent = true;
-    try {
-      await sendEmail({
-        to: rawEmail,
-        subject: `Akun ${displayRoleLabel} Sistem Magang BPOM`,
-        html: adminEmailTemplate({
-          name: rawName,
-          email: rawEmail,
-          password,
-          roleLabel: displayRoleLabel,
-        }),
-      });
-    } catch (mailError) {
-      emailSent = false;
-      console.error(
-        `[BUAT ${roleName.toUpperCase()} EMAIL ERROR]`,
-        mailError,
-      );
-    }
+    let emailSent = await sendEmail({
+      to: rawEmail,
+      subject: `Akun ${displayRoleLabel} Sistem Magang BPOM`,
+      html: adminEmailTemplate({
+        name: rawName,
+        email: rawEmail,
+        password,
+        roleLabel: displayRoleLabel,
+      }),
+    });
 
     const accountSummary = {
       id: createdUser._id,

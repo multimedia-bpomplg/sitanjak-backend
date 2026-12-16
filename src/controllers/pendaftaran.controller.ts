@@ -24,6 +24,7 @@ import { createNotification } from "../services/notificationService";
 import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
 import { isMatchingMentorFormasi } from "../utils/formasiMentor";
 import {
+  collectDuplicatePesertaUserIds,
   findLinkedPesertaUser,
   normalizeEmail,
   syncPesertaUserAndEmailReferences,
@@ -979,11 +980,18 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
 
     const isIsoDate = (val?: string) => /^\d{4}-\d{2}-\d{2}$/.test(String(val || "").trim());
 
+    const duplicateUserIds = collectDuplicatePesertaUserIds(data.peserta as any[]);
+    const claimedUserIds = new Set<string>();
+
     // Validasi seluruh peserta terlebih dahulu sebelum menyimpan & sinkronisasi
     const syncQueue: Array<{
       oldEmail: string;
       newEmail: string;
       linkedUserId?: unknown;
+      siblingEmails: string[];
+      excludeUserIds: string[];
+      duplicateUserIds: Set<string>;
+      resolvedUserId?: string;
       nama: string;
       wa: string;
       nim: string;
@@ -1039,7 +1047,23 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
 
       const oldEmail = normalizeEmail(existing?.email);
       const newEmail = normalizeEmail(p?.email ?? existing?.email);
-      const linkedUser = await findLinkedPesertaUser(existing?.user, oldEmail);
+      const siblingOldAndNewEmails = data.peserta
+        .filter((_: any, j: number) => j !== idx)
+        .flatMap((s: any, j: number) => [
+          String(s?.email || ""),
+          String(peserta[j]?.email || ""),
+        ]);
+
+      const excludeSnapshot = Array.from(claimedUserIds);
+      const linkedUser = await findLinkedPesertaUser(existing?.user, oldEmail, {
+        siblingEmails: siblingOldAndNewEmails,
+        excludeUserIds: excludeSnapshot,
+        duplicateUserIds,
+      });
+      if (linkedUser) {
+        claimedUserIds.add(String(linkedUser._id));
+      }
+
       const siblingEmails = peserta
         .filter((_: any, j: number) => j !== idx)
         .map((s: any) => String(s?.email || ""));
@@ -1062,7 +1086,11 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
       syncQueue.push({
         oldEmail,
         newEmail,
-        linkedUserId: existing?.user,
+        linkedUserId: linkedUser ? String(linkedUser._id) : undefined,
+        siblingEmails: siblingOldAndNewEmails,
+        excludeUserIds: excludeSnapshot,
+        duplicateUserIds,
+        resolvedUserId: linkedUser ? String(linkedUser._id) : undefined,
         nama: String(p?.nama ?? existing?.nama ?? "").trim(),
         wa: String(p?.wa ?? existing?.wa ?? "").trim(),
         nim: String(p?.nim ?? existing?.nim ?? "").trim(),
@@ -1106,12 +1134,12 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
       }
 
       const syncMeta = syncQueue[idx];
-      const syncedUserId = syncedIds[idx]?.syncedUserId;
+      const syncedUserId = syncedIds[idx]?.syncedUserId || syncMeta.resolvedUserId;
 
       return {
         ...baseObj,
         ...p,
-        user: baseObj.user || syncedUserId || undefined,
+        user: syncedUserId || undefined,
         nama: syncMeta.nama || baseObj.nama,
         email: syncMeta.newEmail || baseObj.email,
         wa: syncMeta.wa || baseObj.wa,
@@ -1128,6 +1156,7 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
 
     data.peserta = normalizedPeserta as any;
 
+    data.markModified("peserta");
     await data.save();
     await data.populate("peserta.mentor", "name email posisiMentor");
 
@@ -1197,14 +1226,40 @@ export const recreatePesertaAccounts = async (req: Request, res: Response) => {
       user?: { _id: string; name: string; email: string; status: string };
     }> = [];
 
-    for (const peserta of targets as any[]) {
+    const duplicateUserIds = collectDuplicatePesertaUserIds(data.peserta as any[]);
+    const claimedUserIds = new Set<string>();
+
+    for (let idx = 0; idx < data.peserta.length; idx++) {
+      const peserta = data.peserta[idx] as any;
       const targetEmail = normalizeEmail(peserta.email);
-      if (!targetEmail) continue;
+      if (!targetEmail || !targetEmailSet.has(targetEmail)) {
+        // Reserve non-target siblings' valid user IDs so targets cannot hijack them
+        const siblingEmails = data.peserta
+          .filter((_: any, j: number) => j !== idx)
+          .map((s: any) => String(s.email || ""));
+        const existingSiblingUser = await findLinkedPesertaUser(
+          peserta.user,
+          targetEmail,
+          { siblingEmails, duplicateUserIds },
+        );
+        if (existingSiblingUser) {
+          claimedUserIds.add(String(existingSiblingUser._id));
+        }
+        continue;
+      }
 
       try {
+        const siblingEmails = data.peserta
+          .filter((_: any, j: number) => j !== idx)
+          .map((s: any) => String(s.email || ""));
         const linkedUser = await findLinkedPesertaUser(
           peserta.user,
           targetEmail,
+          {
+            siblingEmails,
+            excludeUserIds: claimedUserIds,
+            duplicateUserIds,
+          },
         );
         const plainPassword = generateStrongPassword(10);
         const hashedPassword = await bcrypt.hash(plainPassword, 10);
@@ -1257,25 +1312,17 @@ export const recreatePesertaAccounts = async (req: Request, res: Response) => {
         }
 
         peserta.user = savedUser._id;
+        claimedUserIds.add(String(savedUser._id));
 
-        let emailSent = false;
-        try {
-          await sendEmail({
-            to: targetEmail,
-            subject: "Akun Magang Anda Telah Dibuat",
-            html: pesertaEmailTemplate({
-              name: savedUser.name,
-              email: targetEmail,
-              password: plainPassword,
-            }),
-          });
-          emailSent = true;
-        } catch (mailErr) {
-          console.error(
-            `❌ Akun dibuat/diperbarui, tetapi gagal kirim email kredensial ke ${targetEmail}`,
-            mailErr,
-          );
-        }
+        const emailSent = await sendEmail({
+          to: targetEmail,
+          subject: "Akun Magang Anda Telah Dibuat",
+          html: pesertaEmailTemplate({
+            name: savedUser.name,
+            email: targetEmail,
+            password: plainPassword,
+          }),
+        });
 
         results.push({
           nama: savedUser.name,
@@ -1301,6 +1348,7 @@ export const recreatePesertaAccounts = async (req: Request, res: Response) => {
       }
     }
 
+    data.markModified("peserta");
     await data.save();
     await data.populate("peserta.mentor", "name email posisiMentor");
 

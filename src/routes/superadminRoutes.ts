@@ -44,6 +44,7 @@ import {
   enableMissedDay,
 } from "../controllers/superadminLogbookController";
 import {
+  deletePesertaDisetujui,
   getPesertaDisetujui,
   updatePesertaDisetujui,
 } from "../controllers/superadminPesertaController";
@@ -326,6 +327,13 @@ router.put(
   authMiddleware,
   roleMiddleware(["superadmin"]),
   updatePesertaDisetujui,
+);
+
+router.delete(
+  "/pendaftaran/:pendaftaranId/peserta/:pesertaId",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  deletePesertaDisetujui,
 );
 
 /* ================= LAPORAN AKHIR ================= */

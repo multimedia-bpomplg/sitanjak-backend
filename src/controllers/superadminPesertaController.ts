@@ -6,23 +6,28 @@ import { isMatchingMentorFormasi } from "../utils/formasiMentor";
 import { buildPesertaAccountLookup } from "../utils/pesertaAccountLookup";
 import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
 import {
+  cleanupDeletedPesertaData,
+  collectDuplicatePesertaUserIds,
   findLinkedPesertaUser,
   normalizeEmail,
   resolveNormalizedFormasiPosisi,
   syncPesertaUserAndEmailReferences,
+  unlinkLocalUploadFile,
   validatePesertaEmailChange,
 } from "../utils/pesertaSync";
 
 function formatPesertaDisetujuiItem(
   pendaftaran: any,
   p: any,
+  indexPeserta: number,
   accountLookup: Awaited<ReturnType<typeof buildPesertaAccountLookup>>,
 ) {
   const accountInfo = accountLookup.resolveAccount(p);
   const userMeta = accountInfo.userMeta;
   return {
     pendaftaranId: pendaftaran._id,
-    pesertaId: p._id,
+    pesertaId: p._id ? String(p._id) : "",
+    indexPeserta,
     nama: p.nama,
     email: p.email,
     wa: p.wa,
@@ -76,8 +81,8 @@ export const getPesertaDisetujui = async (req: any, res: Response) => {
 
     // Flatten data peserta
     const allPeserta = pendaftaranList.flatMap((pendaftaran) =>
-      pendaftaran.peserta.map((p: any) =>
-        formatPesertaDisetujuiItem(pendaftaran, p, accountLookup),
+      pendaftaran.peserta.map((p: any, idx: number) =>
+        formatPesertaDisetujuiItem(pendaftaran, p, idx, accountLookup),
       ),
     );
 
@@ -87,6 +92,49 @@ export const getPesertaDisetujui = async (req: any, res: Response) => {
     res.status(500).json({ message: "Gagal mengambil data peserta" });
   }
 };
+
+function resolveTargetPesertaIndex(
+  pesertaList: any[],
+  pesertaIdParam: string,
+  indexHintRaw: unknown,
+  emailHintRaw: unknown,
+): number {
+  const rawParam = decodeURIComponent(String(pesertaIdParam || "")).trim();
+  const bySubdocId = pesertaList.findIndex(
+    (p: any) => p._id && String(p._id) === rawParam,
+  );
+  if (bySubdocId !== -1) return bySubdocId;
+
+  const emailHint = normalizeEmail(
+    String(emailHintRaw || (rawParam.includes("@") ? rawParam : "")),
+  );
+  const parsedIdx =
+    indexHintRaw !== undefined && indexHintRaw !== "" && !Number.isNaN(Number(indexHintRaw))
+      ? Number(indexHintRaw)
+      : rawParam && /^\d+$/.test(rawParam)
+        ? Number(rawParam)
+        : -1;
+
+  if (emailHint) {
+    if (
+      parsedIdx >= 0 &&
+      parsedIdx < pesertaList.length &&
+      normalizeEmail(pesertaList[parsedIdx]?.email) === emailHint
+    ) {
+      return parsedIdx;
+    }
+    const byEmail = pesertaList.findIndex(
+      (p: any) => normalizeEmail(p.email) === emailHint,
+    );
+    if (byEmail !== -1) return byEmail;
+  }
+
+  if (parsedIdx >= 0 && parsedIdx < pesertaList.length) {
+    return parsedIdx;
+  }
+
+  return -1;
+}
 
 /* ================= UPDATE DATA UTAMA PESERTA DISETUJUI (SUPERADMIN ONLY) ================= */
 export const updatePesertaDisetujui = async (req: Request, res: Response) => {
@@ -103,8 +151,11 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
       });
     }
 
-    const targetIndex = pendaftaran.peserta.findIndex(
-      (p: any) => String(p._id) === String(pesertaId),
+    const targetIndex = resolveTargetPesertaIndex(
+      pendaftaran.peserta as any[],
+      pesertaId,
+      req.query?.indexPeserta ?? req.body?.indexPeserta,
+      req.query?.targetEmail ?? req.body?.targetEmail,
     );
     if (targetIndex === -1) {
       return res.status(404).json({
@@ -138,10 +189,16 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
       });
     }
 
-    const linkedUser = await findLinkedPesertaUser(existing.user, oldEmail);
     const siblingEmails = pendaftaran.peserta
       .filter((_: any, i: number) => i !== targetIndex)
       .map((s: any) => String(s.email || ""));
+    const duplicateUserIds = collectDuplicatePesertaUserIds(
+      pendaftaran.peserta as any[],
+    );
+    const linkedUser = await findLinkedPesertaUser(existing.user, oldEmail, {
+      siblingEmails,
+      duplicateUserIds,
+    });
 
     const emailCheck = await validatePesertaEmailChange({
       newEmail,
@@ -185,7 +242,9 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
     const { syncedUserId } = await syncPesertaUserAndEmailReferences({
       oldEmail,
       newEmail,
-      linkedUserId: existing.user,
+      linkedUserId: linkedUser ? String(linkedUser._id) : undefined,
+      siblingEmails,
+      duplicateUserIds,
       nama,
       wa,
       nim,
@@ -205,9 +264,7 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
     existing.nisn = nisn;
     existing.posisi = posisiResult.posisi;
     existing.subPosisi = posisiResult.subPosisi;
-    if (syncedUserId && !existing.user) {
-      existing.user = syncedUserId;
-    }
+    existing.user = syncedUserId || undefined;
 
     await pendaftaran.save();
     await pendaftaran.populate("peserta.mentor", "name email posisiMentor");
@@ -224,10 +281,91 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
         ? "Data peserta diperbarui. Mentor direset karena formasi berubah."
         : "Data peserta berhasil diperbarui.",
       mentorCleared,
-      data: formatPesertaDisetujuiItem(pendaftaran, updatedSubdoc, accountLookup),
+      data: formatPesertaDisetujuiItem(
+        pendaftaran,
+        updatedSubdoc,
+        targetIndex,
+        accountLookup,
+      ),
     });
   } catch (err) {
     console.error("[UPDATE PESERTA DISETUJUI]", err);
     return res.status(500).json({ message: "Gagal memperbarui data peserta" });
+  }
+};
+
+/* ================= HAPUS PESERTA DISETUJUI (SUPERADMIN ONLY) ================= */
+export const deletePesertaDisetujui = async (req: Request, res: Response) => {
+  try {
+    const { pendaftaranId, pesertaId } = req.params;
+    const pendaftaran = await Pendaftaran.findOne({
+      _id: pendaftaranId,
+      status: "Disetujui",
+    });
+
+    if (!pendaftaran) {
+      return res.status(404).json({
+        message: "Data pendaftaran yang disetujui tidak ditemukan.",
+      });
+    }
+
+    const targetIndex = resolveTargetPesertaIndex(
+      pendaftaran.peserta as any[],
+      pesertaId,
+      req.query?.indexPeserta ?? req.body?.indexPeserta,
+      req.query?.targetEmail ?? req.body?.targetEmail,
+    );
+    if (targetIndex === -1) {
+      return res.status(404).json({
+        message: "Data peserta tidak ditemukan pada pendaftaran ini.",
+      });
+    }
+
+    const target = pendaftaran.peserta[targetIndex] as any;
+    const targetNama = String(target.nama || "").trim();
+    const targetEmail = normalizeEmail(target.email);
+    const targetUserId = target.user;
+    const siblingEmails = pendaftaran.peserta
+      .filter((_: any, i: number) => i !== targetIndex)
+      .map((s: any) => String(s.email || ""));
+    const duplicateUserIds = collectDuplicatePesertaUserIds(
+      pendaftaran.peserta as any[],
+    );
+
+    pendaftaran.peserta.splice(targetIndex, 1);
+    const remainingCount = pendaftaran.peserta.length;
+    let pendaftaranDeleted = false;
+
+    if (remainingCount === 0) {
+      unlinkLocalUploadFile(pendaftaran.suratPengantar);
+      unlinkLocalUploadFile(pendaftaran.suratBalasan);
+      await Pendaftaran.deleteOne({ _id: pendaftaran._id });
+      pendaftaranDeleted = true;
+    } else {
+      pendaftaran.jumlahPeserta = remainingCount;
+      pendaftaran.kategori = remainingCount <= 1 ? "sendiri" : "bersama";
+      pendaftaran.markModified("peserta");
+      await pendaftaran.save();
+    }
+
+    const { userDeleted } = await cleanupDeletedPesertaData({
+      email: targetEmail,
+      linkedUserId: targetUserId,
+      siblingEmails,
+      duplicateUserIds,
+      excludePendaftaranId: String(pendaftaran._id),
+    });
+
+    return res.json({
+      message: pendaftaranDeleted
+        ? `Peserta "${targetNama || targetEmail}" dan data pendaftarannya berhasil dihapus.`
+        : `Peserta "${targetNama || targetEmail}" berhasil dihapus dari Data Peserta & Pendaftaran (tersisa ${remainingCount} peserta).`,
+      pendaftaranDeleted,
+      remainingCount,
+      userDeleted,
+    });
+  } catch (err) {
+    console.error("[DELETE PESERTA DISETUJUI]", err);
+    return res.status(500).json({ message: "Gagal menghapus peserta" });
   }
 };
