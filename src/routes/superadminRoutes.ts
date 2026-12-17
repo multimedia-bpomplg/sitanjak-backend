@@ -5,6 +5,7 @@ import {
   getPeserta,
   nonaktifkanPeserta,
   aktifkanPeserta,
+  deleteAkunPeserta,
 } from "../controllers/superadminController";
 import { authMiddleware } from "../middlewares/auth.middleware";
 import { roleMiddleware } from "../middlewares/role.middleware";
@@ -107,6 +108,13 @@ router.patch(
   authMiddleware,
   roleMiddleware(["superadmin"]),
   aktifkanPeserta,
+);
+
+router.delete(
+  "/peserta/:id",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  deleteAkunPeserta,
 );
 
 router.get(

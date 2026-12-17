@@ -1,42 +1,200 @@
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 import User from "../models/User";
 import Role from "../models/Role";
 import Pendaftaran from "../models/pendaftaran"; // ✅ INI YANG KURANG
 import { isStrongPassword } from "../utils/generatePassword";
 import { sendEmail } from "../utils/sendEmail";
 import { pesertaEmailTemplate } from "../utils/emailTemplate";
-import { resolveKategoriMagang } from "../utils/pesertaKategori";
+import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
 import {
   cleanupAbsensiPhotosForUser,
   cleanupPendaftaranFilesForUser,
 } from "../services/absensiCleanupService";
+import {
+  cleanupDeletedPesertaData,
+  normalizeEmail,
+  resolveNormalizedFormasiPosisi,
+  unlinkLocalUploadFile,
+} from "../utils/pesertaSync";
+import {
+  captureManualInstansiSubmissions,
+  getJenisInstansiLookup,
+  normalizeNameKey,
+} from "../services/instansiService";
+import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import { toIsoDateOnly } from "./formasiController";
 import jwt from "jsonwebtoken";
 
-/* ================= CREATE AKUN PESERTA + EMAIL ================= */
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function computeInitialStatusMagang(
+  startIso: string,
+  endIso: string,
+): "Belum Waktu Magang" | "Sedang Magang" | "Selesai Magang" {
+  const nowIso = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Asia/Jakarta",
+  });
+  if (nowIso < startIso) return "Belum Waktu Magang";
+  if (nowIso > endIso) return "Selesai Magang";
+  return "Sedang Magang";
+}
+
+/* ================= DAFTAR & BUAT AKUN PESERTA LANGSUNG + EMAIL ================= */
 export const buatAkunPeserta = async (req: Request, res: Response) => {
   try {
-    const { name, email, password, periode } = req.body;
+    const {
+      name,
+      email,
+      password,
+      periode,
+      wa,
+      jenisKelamin,
+      asalJenis,
+      asalNama,
+      jurusan,
+      nim: rawNim,
+      nisn: rawNisn,
+      posisi: rawPosisi,
+      subPosisi: rawSubPosisi,
+      mentorId,
+      tanggalMulaiMagang,
+      tanggalSelesaiMagang,
+    } = req.body || {};
 
-    /* VALIDASI */
-    if (!name || !email || !password) {
+    const cleanName = String(name || "").trim();
+    const cleanEmail = normalizeEmail(email);
+    const cleanPassword = String(password || "").trim();
+    const cleanWa = String(wa || "").trim();
+    const cleanJenisKelamin = String(jenisKelamin || "").trim();
+    const cleanAsalJenis = String(asalJenis || "").trim();
+    const cleanAsalNama = String(asalNama || "").trim().replace(/\s+/g, " ");
+    const cleanJurusan = String(jurusan || "").trim().replace(/\s+/g, " ");
+    const cleanNim = String(rawNim || "").trim();
+    const cleanNisn = String(rawNisn || "").trim();
+    const cleanPosisi = String(rawPosisi || "").trim();
+    const cleanSubPosisi = String(rawSubPosisi || "").trim();
+    const cleanMentorId = String(mentorId || "").trim();
+
+    /* VALIDASI AKUN DASAR */
+    if (!cleanName || !cleanEmail || !cleanPassword) {
       return res.status(400).json({
         message: "Nama, email, dan password wajib diisi",
       });
     }
 
-    if (!isStrongPassword(password)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({
-        message: "Password minimal 8 karakter (huruf & angka)",
+        message: "Format email peserta tidak valid",
       });
     }
 
-    /* CEK EMAIL */
-    const exists = await User.findOne({ email });
-    if (exists) {
-      return res.status(409).json({
-        message: "Email sudah terdaftar",
+    if (!isStrongPassword(cleanPassword)) {
+      return res.status(400).json({
+        message: "Password minimal 8 karakter (kombinasi huruf & angka)",
       });
+    }
+
+    /* VALIDASI PENDAFTARAN LANGSUNG */
+    if (!cleanPosisi) {
+      return res.status(400).json({
+        message: "Formasi / Unit Kerja magang wajib dipilih",
+      });
+    }
+
+    if (!cleanAsalJenis || !cleanAsalNama) {
+      return res.status(400).json({
+        message: "Jenis instansi dan nama instansi asal wajib diisi",
+      });
+    }
+
+    const startIso = toIsoDateOnly(tanggalMulaiMagang);
+    const endIso = toIsoDateOnly(tanggalSelesaiMagang);
+    if (!startIso || !endIso) {
+      return res.status(400).json({
+        message: "Tanggal mulai dan tanggal selesai magang wajib diisi",
+      });
+    }
+
+    if (endIso < startIso) {
+      return res.status(400).json({
+        message: "Tanggal selesai magang tidak boleh lebih awal dari tanggal mulai",
+      });
+    }
+
+    const emailRegex = new RegExp(`^${escapeRegex(cleanEmail)}$`, "i");
+
+    /* CEK EMAIL USER & PENDAFTARAN */
+    const [existingUser, existingPendaftaran] = await Promise.all([
+      User.findOne({ email: emailRegex }).select("_id").lean(),
+      Pendaftaran.findOne({
+        status: { $ne: "Ditolak" },
+        "peserta.email": emailRegex,
+      })
+        .select("_id status")
+        .lean(),
+    ]);
+
+    if (existingUser) {
+      return res.status(409).json({
+        message: "Email sudah terdaftar pada akun pengguna",
+      });
+    }
+
+    if (existingPendaftaran) {
+      return res.status(409).json({
+        message:
+          "Email ini sudah tercatat pada Data Pendaftaran aktif/disetujui. Silakan kelola atau buatkan akun melalui halaman Data Pendaftaran.",
+      });
+    }
+
+    /* VALIDASI FORMASI & SUB-BAGIAN */
+    const posisiResult = await resolveNormalizedFormasiPosisi(
+      cleanPosisi,
+      cleanSubPosisi,
+      { requireSubBagian: true },
+    );
+    if (!posisiResult.ok) {
+      return res.status(400).json({ message: posisiResult.message });
+    }
+
+    /* VALIDASI JENIS INSTANSI & JURUSAN */
+    const jenisLookup = await getJenisInstansiLookup();
+    const matchedJenisCfg = jenisLookup.get(normalizeNameKey(cleanAsalJenis));
+    const resolvedAsalJenis = matchedJenisCfg?.kode || cleanAsalJenis;
+    const requireJurusan = matchedJenisCfg
+      ? matchedJenisCfg.requireJurusan
+      : resolvedAsalJenis.toLowerCase() !== "instansi";
+
+    if (requireJurusan && !cleanJurusan) {
+      return res.status(400).json({
+        message: `Jurusan wajib diisi untuk jenis instansi "${resolvedAsalJenis}"`,
+      });
+    }
+
+    const finalJurusan = requireJurusan ? cleanJurusan : cleanJurusan || "";
+
+    /* VALIDASI MENTOR OPSIONAL */
+    let resolvedMentorId: mongoose.Types.ObjectId | null = null;
+    if (cleanMentorId) {
+      if (!mongoose.Types.ObjectId.isValid(cleanMentorId)) {
+        return res.status(400).json({ message: "Mentor yang dipilih tidak valid" });
+      }
+      const mentorUser = await User.findById(cleanMentorId)
+        .select("posisiMentor status")
+        .lean();
+      if (!mentorUser) {
+        return res.status(404).json({ message: "Akun mentor tidak ditemukan" });
+      }
+      if (!isMatchingMentorFormasi(posisiResult.posisi, mentorUser.posisiMentor)) {
+        return res.status(400).json({
+          message: "Mentor yang dipilih tidak sesuai dengan formasi peserta",
+        });
+      }
+      resolvedMentorId = new mongoose.Types.ObjectId(cleanMentorId);
     }
 
     /* ROLE PESERTA */
@@ -47,44 +205,130 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
       });
     }
 
-    /* HASH PASSWORD */
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const isSiswaGroup =
+      matchedJenisCfg?.jenjangDefault === "SMA/SMK" ||
+      resolvedAsalJenis.trim().toUpperCase() === "SMK" ||
+      resolvedAsalJenis.trim().toUpperCase() === "SMA";
 
-    /* CREATE USER */
+    const nim = isSiswaGroup ? "" : cleanNim;
+    const nisn = isSiswaGroup ? cleanNisn || cleanNim : "";
+    const jenjangPendidikan: "Mahasiswa" | "SMA/SMK" | "" = isSiswaGroup
+      ? "SMA/SMK"
+      : matchedJenisCfg?.jenjangDefault === "Mahasiswa" ||
+          resolvedAsalJenis.trim().toLowerCase() === "universitas"
+        ? "Mahasiswa"
+        : "";
+
+    const kategoriMagang = isPkpaJurusan(finalJurusan) ? "PKPA" : "Reguler";
+    const statusMagang = computeInitialStatusMagang(startIso, endIso);
+
+    /* HASH PASSWORD & CREATE USER + PENDAFTARAN */
+    const hashedPassword = await bcrypt.hash(cleanPassword, 10);
+
     const user = await User.create({
-      name,
-      email,
+      name: cleanName,
+      email: cleanEmail,
       password: hashedPassword,
       roles: [rolePeserta._id],
       status: "Aktif",
-      periode: periode || new Date().getFullYear().toString(),
+      jurusan: finalJurusan,
+      kategoriMagang,
+      nim,
+      nisn,
+      jenjangPendidikan,
+      wa: cleanWa,
+      periode: periode || startIso.slice(0, 4),
+    });
+
+    try {
+      await Pendaftaran.create({
+        kategori: "sendiri",
+        jumlahPeserta: 1,
+        status: "Disetujui",
+        jawabanAdmin: "Didaftarkan langsung oleh Admin/Superadmin",
+        suratPengantar: "",
+        peserta: [
+          {
+            user: user._id,
+            nama: cleanName,
+            posisi: posisiResult.posisi,
+            subPosisi: posisiResult.subPosisi,
+            jurusan: finalJurusan,
+            kategoriMagang,
+            asal: {
+              jenis: resolvedAsalJenis as any,
+              nama: cleanAsalNama,
+            },
+            mentor: resolvedMentorId || undefined,
+            tanggalMulaiMagang: startIso,
+            tanggalSelesaiMagang: endIso,
+            tempatLahir: "",
+            tanggalLahir: "",
+            jenisKelamin: cleanJenisKelamin,
+            provinsi: "",
+            kota: "",
+            kecamatan: "",
+            kelurahan: "",
+            alamatLengkap: "",
+            email: cleanEmail,
+            wa: cleanWa,
+            nim,
+            nisn,
+            statusMagang,
+          },
+        ],
+      } as any);
+    } catch (pendaftaranErr) {
+      await User.deleteOne({ _id: user._id }).catch(() => {});
+      throw pendaftaranErr;
+    }
+
+    await captureManualInstansiSubmissions([
+      {
+        asal: { jenis: resolvedAsalJenis, nama: cleanAsalNama },
+        jurusan: finalJurusan,
+      },
+    ]).catch((err) => {
+      console.error("[CAPTURE INSTANSI DIRECT CREATE]", err);
     });
 
     /* KIRIM EMAIL */
-    await sendEmail({
-      to: email,
-      subject: "Akun Magang Anda Telah Dibuat",
-      html: pesertaEmailTemplate({
-        name,
-        email,
-        password, // ⚠️ password asli hanya dikirim via email
-      }),
-    });
+    let emailSent = true;
+    try {
+      await sendEmail({
+        to: cleanEmail,
+        subject: "Akun & Penempatan Magang Anda Telah Dibuat",
+        html: pesertaEmailTemplate({
+          name: cleanName,
+          email: cleanEmail,
+          password: cleanPassword,
+        }),
+      });
+    } catch (emailErr) {
+      emailSent = false;
+      console.error("[CREATE PESERTA SEND EMAIL ERROR]", emailErr);
+    }
 
-    res.status(201).json({
-      message: "Akun peserta berhasil dibuat & email terkirim",
+    return res.status(201).json({
+      message: emailSent
+        ? "Peserta berhasil didaftarkan & kredensial akun dikirim ke email"
+        : "Peserta berhasil didaftarkan & akun dibuat, namun pengiriman email gagal. Catat kredensial untuk diberikan secara manual.",
+      emailSent,
       user: {
         id: user._id,
         name: user.name,
         email: user.email,
         status: user.status,
-        periode: user.periode,
+        posisi: posisiResult.posisi,
+        subPosisi: posisiResult.subPosisi,
+        tanggalMulaiMagang: startIso,
+        tanggalSelesaiMagang: endIso,
       },
     });
   } catch (error: any) {
-    console.error("[CREATE PESERTA + EMAIL]", error);
-    res.status(500).json({
-      message: "Gagal membuat akun peserta",
+    console.error("[CREATE PESERTA + PENDAFTARAN]", error);
+    return res.status(500).json({
+      message: "Gagal mendaftarkan dan membuat akun peserta",
     });
   }
 };
@@ -106,13 +350,15 @@ export const getPeserta = async (req: Request, res: Response) => {
       roles: rolePeserta._id,
     })
       .select(
-        "name email status periode jurusan kategoriMagang nim nisn jenjangPendidikan createdAt",
+        "name email status periode jurusan kategoriMagang nim nisn jenjangPendidikan wa createdAt",
       )
       .sort({ createdAt: -1 });
 
     /* ================= PENDAFTARAN ================= */
 
-    const pendaftaran = await Pendaftaran.find().sort({ createdAt: -1 });
+    const pendaftaran = await Pendaftaran.find()
+      .populate("peserta.mentor", "name email")
+      .sort({ createdAt: -1 });
 
     /* ================= GABUNGKAN DATA ================= */
 
@@ -122,30 +368,60 @@ export const getPeserta = async (req: Request, res: Response) => {
       let kategoriMagang = user.kategoriMagang;
       let nim = (user as any).nim || "";
       let nisn = (user as any).nisn || "";
+      let jenjangPendidikan = (user as any).jenjangPendidikan || "";
+      let wa = (user as any).wa || "";
       let posisi = "";
       let subPosisi = "";
+      let tanggalMulaiMagang = "";
+      let tanggalSelesaiMagang = "";
+      let asal: { jenis?: string; nama?: string } | null = null;
+      let mentorName = "";
+      let pendaftaranStatus = "";
 
+      const userIdStr = String(user._id);
       const userEmailLower = user.email?.trim().toLowerCase() || "";
       let matchedPeserta: any = null;
+      let matchedDaftar: any = null;
       let fallbackPeserta: any = null;
+      let fallbackDaftar: any = null;
 
       for (const daftar of pendaftaran) {
         const peserta = daftar.peserta.find(
-          (p: any) => p.email?.trim().toLowerCase() === userEmailLower,
+          (p: any) =>
+            (p.user && String(p.user) === userIdStr) ||
+            (p.email && p.email.trim().toLowerCase() === userEmailLower),
         );
         if (!peserta) continue;
-        if (!fallbackPeserta) fallbackPeserta = peserta;
+        if (!fallbackPeserta) {
+          fallbackPeserta = peserta;
+          fallbackDaftar = daftar;
+        }
         if (daftar.status === "Disetujui") {
           matchedPeserta = peserta;
+          matchedDaftar = daftar;
           break;
         }
       }
 
       const selectedPeserta = matchedPeserta || fallbackPeserta;
+      const selectedDaftar = matchedDaftar || fallbackDaftar;
       if (selectedPeserta) {
         statusMagang = selectedPeserta.statusMagang || "Menunggu";
         posisi = selectedPeserta.posisi || "";
         subPosisi = selectedPeserta.subPosisi || "";
+        tanggalMulaiMagang = selectedPeserta.tanggalMulaiMagang || "";
+        tanggalSelesaiMagang = selectedPeserta.tanggalSelesaiMagang || "";
+        asal = selectedPeserta.asal
+          ? {
+              jenis: selectedPeserta.asal.jenis || "",
+              nama: selectedPeserta.asal.nama || "",
+            }
+          : null;
+        if (selectedPeserta.mentor?.name) {
+          mentorName = selectedPeserta.mentor.name;
+        }
+        pendaftaranStatus = selectedDaftar?.status || "";
+        if (!wa && selectedPeserta.wa) wa = selectedPeserta.wa;
         if (!jurusan && selectedPeserta.jurusan) {
           jurusan = selectedPeserta.jurusan;
         }
@@ -164,9 +440,16 @@ export const getPeserta = async (req: Request, res: Response) => {
         ...user.toObject(),
         nim,
         nisn,
+        jenjangPendidikan,
+        wa,
         jurusan,
         posisi,
         subPosisi,
+        tanggalMulaiMagang,
+        tanggalSelesaiMagang,
+        asal,
+        mentorName,
+        pendaftaranStatus,
         kategoriMagang: resolveKategoriMagang(jurusan, kategoriMagang),
         statusMagang,
       };
@@ -224,6 +507,89 @@ export const aktifkanPeserta = async (req: Request, res: Response) => {
     res.json({ message: "Akun berhasil diaktifkan" });
   } catch (error) {
     res.status(500).json({ message: "Gagal mengaktifkan akun" });
+  }
+};
+
+/* ================= HAPUS AKUN PESERTA + DATA TERKAIT (SUPERADMIN ONLY) ================= */
+export const deleteAkunPeserta = async (req: Request, res: Response) => {
+  try {
+    const userId = String(req.params.id || "").trim();
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(400).json({ message: "ID akun peserta tidak valid" });
+    }
+
+    const userDoc = await User.findById(userId)
+      .select("_id name email roles")
+      .lean<any>();
+    if (!userDoc) {
+      return res.status(404).json({ message: "Akun peserta tidak ditemukan" });
+    }
+
+    const roleDocs = await Role.find({ _id: { $in: userDoc.roles || [] } })
+      .select("name")
+      .lean<any[]>();
+    const hasElevatedRole = roleDocs.some(
+      (r) => String(r.name || "").trim().toLowerCase() !== "peserta",
+    );
+    if (hasElevatedRole) {
+      return res.status(400).json({
+        message: "Akun ini memiliki role non-peserta dan tidak dapat dihapus dari sini.",
+      });
+    }
+
+    const targetName = String(userDoc.name || "").trim();
+    const targetEmail = normalizeEmail(userDoc.email);
+    const emailRegex = targetEmail
+      ? new RegExp(`^${escapeRegex(targetEmail)}$`, "i")
+      : null;
+
+    // Bersihkan subdokumen peserta dari seluruh pendaftaran yang tertaut
+    const pendaftaranFilter: any = emailRegex
+      ? { $or: [{ "peserta.user": userDoc._id }, { "peserta.email": emailRegex }] }
+      : { "peserta.user": userDoc._id };
+
+    const matchingPendaftaran = await Pendaftaran.find(pendaftaranFilter);
+    let removedFromPendaftaran = 0;
+
+    for (const daftar of matchingPendaftaran) {
+      const beforeCount = daftar.peserta.length;
+      const remaining = (daftar.peserta as any[]).filter((ps) => {
+        const psUserMatch = ps?.user && String(ps.user) === userId;
+        const psEmailMatch =
+          targetEmail && normalizeEmail(ps?.email) === targetEmail;
+        return !psUserMatch && !psEmailMatch;
+      });
+
+      if (remaining.length === beforeCount) continue;
+      removedFromPendaftaran += beforeCount - remaining.length;
+
+      if (remaining.length === 0) {
+        unlinkLocalUploadFile(daftar.suratPengantar);
+        unlinkLocalUploadFile(daftar.suratBalasan);
+        await Pendaftaran.deleteOne({ _id: daftar._id });
+      } else {
+        daftar.peserta = remaining as any;
+        daftar.jumlahPeserta = remaining.length;
+        daftar.kategori = remaining.length <= 1 ? "sendiri" : "bersama";
+        daftar.markModified("peserta");
+        await daftar.save();
+      }
+    }
+
+    await cleanupDeletedPesertaData({
+      email: targetEmail,
+      linkedUserId: userId,
+    });
+
+    return res.json({
+      message:
+        removedFromPendaftaran > 0
+          ? `Akun peserta "${targetName || targetEmail}" beserta data pendaftaran & riwayatnya berhasil dihapus.`
+          : `Akun peserta "${targetName || targetEmail}" berhasil dihapus.`,
+    });
+  } catch (error) {
+    console.error("[DELETE AKUN PESERTA]", error);
+    return res.status(500).json({ message: "Gagal menghapus akun peserta" });
   }
 };
 
