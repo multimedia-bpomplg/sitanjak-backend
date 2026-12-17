@@ -10,6 +10,7 @@ export interface AuthRequest extends Request {
     roles: string[];
     isSuperAccess: boolean;
     unitFormasi: string;
+    tokenExp?: number;
   };
 }
 
@@ -62,6 +63,7 @@ export const authMiddleware = async (
       roles: normalizedRoles,
       isSuperAccess: user.isSuperAccess || false,
       unitFormasi,
+      tokenExp: typeof decoded.exp === "number" ? decoded.exp : undefined,
     };
 
     next();

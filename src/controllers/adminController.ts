@@ -529,6 +529,13 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
 
     let newToken: string | undefined;
     if (req.user?.id && String(req.user.id) === String(id)) {
+      const tokenExp =
+        typeof req.user?.tokenExp === "number" ? req.user.tokenExp : undefined;
+      const expiresIn =
+        typeof tokenExp === "number"
+          ? Math.max(1, tokenExp - Math.floor(Date.now() / 1000))
+          : "1d";
+
       newToken = jwt.sign(
         {
           id: targetUser._id,
@@ -542,7 +549,7 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
           kategoriMagang: targetUser.kategoriMagang || "Reguler",
         },
         process.env.JWT_SECRET as string,
-        { expiresIn: "1d" },
+        { expiresIn },
       );
     }
 
@@ -644,8 +651,17 @@ export const setSuperAccess = async (req: Request, res: Response) => {
       });
     }
 
-    // GENERATE TOKEN BARU JIKA PERLU
+    // GENERATE TOKEN BARU JIKA PERLU (pertahankan sisa exp login awal)
     if (isSuperAccess) {
+      const tokenExp =
+        typeof (req as any).user?.tokenExp === "number"
+          ? (req as any).user.tokenExp
+          : undefined;
+      const expiresIn =
+        typeof tokenExp === "number"
+          ? Math.max(1, tokenExp - Math.floor(Date.now() / 1000))
+          : "1d";
+
       const token = jwt.sign(
         {
           id: admin._id,
@@ -654,7 +670,7 @@ export const setSuperAccess = async (req: Request, res: Response) => {
           isSuperAccess: true,
         },
         process.env.JWT_SECRET as string,
-        { expiresIn: "1d" },
+        { expiresIn },
       );
 
       res.json({

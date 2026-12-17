@@ -111,12 +111,26 @@ export const login = async (req: Request, res: Response) => {
   }
 };
 
+function isPesertaOnlyRoles(roleNames: string[]): boolean {
+  return roleNames.length > 0 && roleNames.every((r) => r === "peserta");
+}
+
 function signAuthToken(
   user: any,
   roleNames: string[],
   meta: { jurusan?: string; kategoriMagang?: string; unitFormasi?: string },
+  options?: { fixedExp?: number },
 ): string {
-  const tokenExpiresIn = roleNames.includes("peserta") ? "7d" : "1d";
+  const isPeserta = isPesertaOnlyRoles(roleNames);
+  let tokenExpiresIn: string | number = isPeserta ? "7d" : "1d";
+
+  // Non-peserta (mentor, admin, admin_unit, superadmin) wajib mengikuti batas absolut 24 jam sejak login pertama
+  if (!isPeserta && typeof options?.fixedExp === "number") {
+    const remainingSeconds =
+      options.fixedExp - Math.floor(Date.now() / 1000);
+    tokenExpiresIn = Math.max(1, remainingSeconds);
+  }
+
   return jwt.sign(
     {
       id: user._id,
@@ -130,7 +144,7 @@ function signAuthToken(
       kategoriMagang: meta.kategoriMagang,
     },
     process.env.JWT_SECRET as string,
-    { expiresIn: tokenExpiresIn },
+    { expiresIn: tokenExpiresIn as jwt.SignOptions["expiresIn"] },
   );
 }
 
@@ -155,6 +169,20 @@ export const getAuthSession = async (req: any, res: Response) => {
 
     const rawRoles = Array.isArray(user.roles) ? user.roles : [];
     const roleNames = getNormalizedRoles({ roles: rawRoles });
+    const isPeserta = isPesertaOnlyRoles(roleNames);
+    const tokenExp =
+      typeof req.user?.tokenExp === "number" ? req.user.tokenExp : undefined;
+
+    if (
+      !isPeserta &&
+      typeof tokenExp === "number" &&
+      tokenExp <= Math.floor(Date.now() / 1000)
+    ) {
+      return res.status(401).json({
+        message: "Sesi login telah berakhir setelah 24 jam, silakan login ulang",
+      });
+    }
+
     const unitFormasi = resolveUserUnitFormasi({
       roles: rawRoles,
       unitFormasi: (user as any).unitFormasi,
@@ -164,11 +192,18 @@ export const getAuthSession = async (req: any, res: Response) => {
       roleNames,
     );
 
-    const token = signAuthToken(user, roleNames, {
-      jurusan,
-      kategoriMagang,
-      unitFormasi,
-    });
+    const token = signAuthToken(
+      user,
+      roleNames,
+      {
+        jurusan,
+        kategoriMagang,
+        unitFormasi,
+      },
+      !isPeserta && typeof tokenExp === "number"
+        ? { fixedExp: tokenExp }
+        : undefined,
+    );
 
     return res.json({
       token,
