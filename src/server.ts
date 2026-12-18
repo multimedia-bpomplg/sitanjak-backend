@@ -2,6 +2,7 @@ import "dotenv/config";
 
 import express from "express";
 import cors from "cors";
+import multer from "multer";
 import path from "path";
 
 import router from "./routes";
@@ -39,6 +40,47 @@ app.use(maintenanceMiddleware);
 ======================= */
 app.use("/api", router);
 app.use("/api/oversistem", overviewRoutes);
+
+/* =======================
+    GLOBAL ERROR HANDLER (JSON)
+======================= */
+app.use((err: any, _req: any, res: any, next: any) => {
+  if (!err) return next();
+  if (res.headersSent) return next(err);
+
+  if (err instanceof multer.MulterError) {
+    if (err.code === "LIMIT_FILE_SIZE") {
+      return res.status(400).json({
+        message: "Ukuran file melebihi batas maksimal yang diizinkan server.",
+      });
+    }
+    if (
+      err.code === "LIMIT_FILE_COUNT" ||
+      err.code === "LIMIT_UNEXPECTED_FILE"
+    ) {
+      return res.status(400).json({
+        message: "Jumlah atau jenis file unggahan melebihi batas yang diizinkan.",
+      });
+    }
+    return res.status(400).json({
+      message: err.message || "Gagal memproses file unggahan.",
+    });
+  }
+
+  const status =
+    typeof err.status === "number" && err.status >= 400
+      ? err.status
+      : typeof err.statusCode === "number" && err.statusCode >= 400
+        ? err.statusCode
+        : err.message
+          ? 400
+          : 500;
+
+  console.error("[EXPRESS ERROR]", err);
+  return res.status(status).json({
+    message: err.message || "Terjadi kesalahan pada server",
+  });
+});
 
 /* =======================
     HEALTH CHECK

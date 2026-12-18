@@ -80,7 +80,20 @@ const storageLogbook = multer.diskStorage({
     cb(null, dir);
   },
   filename: (_req, file, cb) => {
-    cb(null, `${Date.now()}-${file.originalname}`);
+    const rawExt = path.extname(file.originalname || "");
+    const safeExt = rawExt.replace(/[^a-zA-Z0-9.]/g, "").toLowerCase();
+    const rawBase = path.basename(file.originalname || "file", rawExt);
+    const safeBase =
+      rawBase
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-zA-Z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 60) || "file";
+    cb(
+      null,
+      `${Date.now()}-${Math.round(Math.random() * 1e6)}-${safeBase}${safeExt}`,
+    );
   },
 });
 
@@ -154,7 +167,7 @@ export const uploadLogbook = multer({
   storage: storageLogbook,
   fileFilter: imagePdfFilter,
   limits: {
-    fileSize: 2 * 1024 * 1024,
+    fileSize: 5 * 1024 * 1024, // 5 MB (untuk PDF maks 5 MB; foto dicek <= 2 MB di controller)
   },
 });
 
@@ -162,7 +175,7 @@ export const uploadLogbookAlt = multer({
   storage: storageLogbookAlt,
   fileFilter: imagePdfFilter,
   limits: {
-    fileSize: 2 * 1024 * 1024,
+    fileSize: 5 * 1024 * 1024,
     files: 5,
   },
 });

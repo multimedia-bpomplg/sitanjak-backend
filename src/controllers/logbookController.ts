@@ -15,6 +15,77 @@ function buildCaseInsensitiveEmailRegex(email: string): RegExp {
   return new RegExp(`^${escaped}$`, "i");
 }
 
+function removeLogbookDiskFile(relPath?: string | null): void {
+  if (!relPath) return;
+  const normalized = String(relPath).replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!normalized.startsWith("uploads/")) return;
+
+  const uploadsRoot = path.resolve(process.cwd(), "uploads");
+  const fullPath = path.resolve(process.cwd(), normalized);
+  if (!fullPath.startsWith(uploadsRoot + path.sep)) return;
+
+  if (fs.existsSync(fullPath)) {
+    try {
+      fs.unlinkSync(fullPath);
+    } catch (err) {
+      console.error("[LOGBOOK UNLINK FILE ERROR]", fullPath, err);
+    }
+  }
+}
+
+function resolveRevisionFilesUpdate(
+  currentFiles: string[] = [],
+  rawExistingFiles: unknown,
+  newImages: string[],
+): {
+  ok: true;
+  hasChange: boolean;
+  nextFiles: string[];
+  removedFiles: string[];
+} | { ok: false; message: string } {
+  const existingProvided = rawExistingFiles !== undefined;
+  let keptFiles: string[] = [...currentFiles];
+
+  if (existingProvided) {
+    let parsed: unknown = rawExistingFiles;
+    if (typeof rawExistingFiles === "string") {
+      try {
+        parsed = JSON.parse(rawExistingFiles);
+      } catch {
+        parsed = [];
+      }
+    }
+
+    const allowedSet = new Set(
+      (Array.isArray(parsed) ? parsed : []).map((p) =>
+        String(p || "").replace(/\\/g, "/").replace(/^\/+/, ""),
+      ),
+    );
+    keptFiles = currentFiles.filter((f) =>
+      allowedSet.has(String(f || "").replace(/\\/g, "/").replace(/^\/+/, "")),
+    );
+  }
+
+  const nextFiles = [...keptFiles, ...newImages];
+  if (newImages.length > 0 && nextFiles.length > 3) {
+    return {
+      ok: false,
+      message: "Maksimal 3 foto dokumentasi logbook",
+    };
+  }
+
+  const nextSet = new Set(nextFiles);
+  const removedFiles = currentFiles.filter((f) => !nextSet.has(f));
+  const hasChange = existingProvided || newImages.length > 0;
+
+  return {
+    ok: true,
+    hasChange,
+    nextFiles,
+    removedFiles,
+  };
+}
+
 async function verifyMentorOwnsPeserta(
   mentorId: string,
   opts: { userId?: string; email?: string | null },
@@ -77,6 +148,17 @@ export const createLogbook = async (req: any, res: Response) => {
       pdfFilePath = `uploads/logbook/pdf/${uploaded.pdfFile[0].filename}`;
     }
 
+    const oversizedImage = (uploaded?.files || []).find(
+      (f) => f.size > 2 * 1024 * 1024,
+    );
+    if (oversizedImage) {
+      images.forEach((p) => removeLogbookDiskFile(p));
+      if (pdfFilePath) removeLogbookDiskFile(pdfFilePath);
+      return res.status(400).json({
+        message: "Ukuran masing-masing foto dokumentasi maksimal 2 MB",
+      });
+    }
+
     // 🔥 CEK STATUS LOGBOOK YANG SUDAH ADA
     if (exists) {
       // Jika sudah disetujui - tidak bisa diubah
@@ -95,17 +177,25 @@ export const createLogbook = async (req: any, res: Response) => {
 
       // 🔥 Jika dalam status REVISI - update data
       if (exists.approvalStatus === "revisi") {
-        // Merge files: existing files + files baru
-        const existingFiles = exists.files || [];
-        const mergedFiles = [...existingFiles, ...images];
+        const fileResolution = resolveRevisionFilesUpdate(
+          exists.files || [],
+          req.body.existingFiles,
+          images,
+        );
+        if (!fileResolution.ok) {
+          images.forEach((p) => removeLogbookDiskFile(p));
+          if (pdfFilePath) removeLogbookDiskFile(pdfFilePath);
+          return res.status(400).json({ message: fileResolution.message });
+        }
 
+        const oldPdfFile = exists.pdfFile;
         await Logbook.findByIdAndUpdate(exists._id, {
           status: req.body.status,
           judul: req.body.judul,
           pengalaman: req.body.pengalaman,
           kendala: req.body.kendala,
           keterangan: req.body.keterangan,
-          files: mergedFiles,
+          files: fileResolution.nextFiles,
           pdfFile: pdfFilePath || exists.pdfFile,
           // Reset approval status
           approvalStatus: "menunggu",
@@ -113,6 +203,11 @@ export const createLogbook = async (req: any, res: Response) => {
           approvedAt: null,
           isFinalized: false,
         });
+
+        fileResolution.removedFiles.forEach((p) => removeLogbookDiskFile(p));
+        if (pdfFilePath && oldPdfFile && oldPdfFile !== pdfFilePath) {
+          removeLogbookDiskFile(oldPdfFile);
+        }
 
         return res.json({
           success: true,
@@ -850,6 +945,17 @@ export const submitRevision = async (req: any, res: Response) => {
       newPdfFile = `uploads/logbook/pdf/${uploaded.pdfFile[0].filename}`;
     }
 
+    const oversizedImage = (uploaded?.files || []).find(
+      (f) => f.size > 2 * 1024 * 1024,
+    );
+    if (oversizedImage) {
+      newImages.forEach((p) => removeLogbookDiskFile(p));
+      if (newPdfFile) removeLogbookDiskFile(newPdfFile);
+      return res.status(400).json({
+        message: "Ukuran masing-masing foto dokumentasi maksimal 2 MB",
+      });
+    }
+
     // 🔥 UPDATE SEMUA FIELD
     const updateData: any = {
       status: req.body.status || logbook.status,
@@ -865,16 +971,33 @@ export const submitRevision = async (req: any, res: Response) => {
       approvedAt: null,
     };
 
-    // Merge files: existing + new
-    if (newImages.length > 0) {
-      updateData.files = [...(logbook.files || []), ...newImages];
+    // Resolve files: dipertahankan + baru (hapus yang dibuang)
+    const fileResolution = resolveRevisionFilesUpdate(
+      logbook.files || [],
+      req.body.existingFiles,
+      newImages,
+    );
+    if (!fileResolution.ok) {
+      newImages.forEach((p) => removeLogbookDiskFile(p));
+      if (newPdfFile) removeLogbookDiskFile(newPdfFile);
+      return res.status(400).json({ message: fileResolution.message });
     }
 
+    if (fileResolution.hasChange) {
+      updateData.files = fileResolution.nextFiles;
+    }
+
+    const oldPdfFile = logbook.pdfFile;
     if (newPdfFile) {
       updateData.pdfFile = newPdfFile;
     }
 
     await Logbook.findByIdAndUpdate(id, updateData, { new: true });
+
+    fileResolution.removedFiles.forEach((p) => removeLogbookDiskFile(p));
+    if (newPdfFile && oldPdfFile && oldPdfFile !== newPdfFile) {
+      removeLogbookDiskFile(oldPdfFile);
+    }
 
     res.json({
       success: true,
