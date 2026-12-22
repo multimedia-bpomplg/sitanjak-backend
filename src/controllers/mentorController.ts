@@ -16,6 +16,7 @@ import { resolveKategoriMagang } from "../utils/pesertaKategori";
 import { getHolidayConfigSets } from "../services/holidayService";
 import {
   getAbsensiEffectiveDate,
+  getFirstInternshipWorkdayIso,
   getHMinus3CutoffIso,
   getMissedCutoffDateWib,
   getPenilaianAkhirSchedule,
@@ -643,13 +644,26 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
               overrideWorkdays,
             )
           : [];
+      const firstWorkdayIso =
+        p.statusMagang !== "Tidak Magang"
+          ? getFirstInternshipWorkdayIso(
+              p.tanggalMulaiMagang,
+              p.tanggalSelesaiMagang,
+              holidayDates,
+              overrideWorkdays,
+            )
+          : null;
+
       let absTotalHari = 0;
       let absMissedDays = 0;
       let absSumScore = 0;
       const countedAbsDates = new Set<string>();
       for (const d of absWorkdays) {
         countedAbsDates.add(d);
-        if (absensiEffectiveDate && d < absensiEffectiveDate) {
+        if (
+          (absensiEffectiveDate && d < absensiEffectiveDate) ||
+          (firstWorkdayIso && d === firstWorkdayIso)
+        ) {
           absTotalHari += 1;
           absSumScore += 100;
           continue;
@@ -669,7 +683,10 @@ export const getMentorDashboardSummary = async (req: any, res: Response) => {
         (!absensiEffectiveDate || todayIso >= absensiEffectiveDate)
       ) {
         absTotalHari += 1;
-        absSumScore += absRaw.recordsByDate.get(todayIso) ?? 0;
+        absSumScore +=
+          firstWorkdayIso && todayIso === firstWorkdayIso
+            ? 100
+            : (absRaw.recordsByDate.get(todayIso) ?? 0);
       }
       const absDenom = absTotalHari + absMissedDays;
       const absensiStats = {

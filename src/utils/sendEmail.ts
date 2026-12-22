@@ -38,14 +38,22 @@ async function resolveSmtpIpv4Host(hostname: string): Promise<{
   return { connectHost: cleanHost, servername: cleanHost };
 }
 
+export type EmailAttachment = {
+  filename: string;
+  path: string;
+  contentType?: string;
+};
+
 export const sendEmail = async ({
   to,
   subject,
   html,
+  attachments,
 }: {
   to: string;
   subject: string;
   html: string;
+  attachments?: EmailAttachment[];
 }): Promise<boolean> => {
   try {
     if (!to) {
@@ -77,6 +85,7 @@ export const sendEmail = async ({
       to,
       subject,
       html,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
     });
 
     console.log("✅ Email berhasil dikirim ke:", to);

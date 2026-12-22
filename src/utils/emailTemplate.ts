@@ -1,3 +1,43 @@
+import fs from "fs";
+import path from "path";
+import type { EmailAttachment } from "./sendEmail";
+
+export function getPanduanPesertaAttachments(): EmailAttachment[] {
+  const candidates = [
+    path.resolve(
+      process.cwd(),
+      "..",
+      "frontend-bpom",
+      "public",
+      "images",
+      "assets-new",
+      "panduan",
+      "panduan-peserta-magang.pdf",
+    ),
+    path.resolve(
+      __dirname,
+      "../../../frontend-bpom/public/images/assets-new/panduan/panduan-peserta-magang.pdf",
+    ),
+    path.resolve(process.cwd(), "assets", "panduan-peserta-magang.pdf"),
+  ];
+
+  const foundPath = candidates.find((p) => fs.existsSync(p));
+  if (!foundPath) {
+    console.warn(
+      "⚠️ File panduan-peserta-magang.pdf tidak ditemukan untuk lampiran email.",
+    );
+    return [];
+  }
+
+  return [
+    {
+      filename: "panduan-peserta-magang.pdf",
+      path: foundPath,
+      contentType: "application/pdf",
+    },
+  ];
+}
+
 export const pesertaEmailTemplate = ({
   name,
   email,
@@ -83,6 +123,47 @@ style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16
 </tr>
 
 </table>
+
+</td>
+</tr>
+</table>
+
+<!-- Important Checklist -->
+<table width="100%" cellpadding="0" cellspacing="0"
+style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:16px;margin-bottom:24px;">
+
+<tr>
+<td>
+
+<p style="margin:0 0 10px;font-weight:bold;color:#1e3a8a;font-size:14px;">
+📌 Hal Penting yang Wajib Dilakukan Peserta Magang
+</p>
+
+<ol style="margin:0;padding-left:18px;font-size:13px;line-height:1.7;color:#1e293b;">
+  <li style="margin-bottom:6px;">
+    <strong>Login &amp; Ubah Password:</strong> Masuk ke sistem <strong>SITANJAK</strong> memakai email dan password di atas, lalu segera ganti password melalui menu <em>Akun</em>.
+  </li>
+  <li style="margin-bottom:6px;">
+    <strong>Lengkapi Profil &amp; Instal Aplikasi:</strong> Lengkapi NIM/NISN jika diminta, instal aplikasi SITANJAK ke perangkat Anda, dan aktifkan notifikasi perangkat agar pengumuman tidak terlewat.
+  </li>
+  <li style="margin-bottom:6px;">
+    <strong>Absen Pagi (Check-In) &amp; Pulang (Check-Out):</strong> Wajib melakukan absen pagi menggunakan kamera wajah sebelum pukul <strong>08.00 WIB</strong> (keterlambatan memengaruhi nilai) dan absen pulang sesuai jam kerja.
+  </li>
+  <li style="margin-bottom:6px;">
+    <strong>Isi Logbook Harian:</strong> Setelah check-in pagi, isi logbook harian (uraian aktivitas, pembelajaran, kendala, serta dokumentasi kegiatan) setiap hari kerja maksimal pukul <strong>23.00 WIB</strong>.
+  </li>
+  <li style="margin-bottom:6px;">
+    <strong>Lengkapi Tahapan Akhir Magang (Menu Perkembangan):</strong>
+    Isi <strong>Evaluasi &amp; Surat Pernyataan</strong>, unggah <strong>Laporan Akhir</strong> (dibuka mulai <strong>H-10</strong> sebelum selesai magang), lalu isi <strong>Survei &amp; Feedback</strong> setelah Laporan Akhir disetujui Mentor.
+  </li>
+  <li>
+    <strong>Sertifikat &amp; Surat Selesai Magang:</strong> Dapat diunduh pada menu <em>Perkembangan</em> setelah Laporan Akhir disetujui, Survei &amp; Feedback direspon, dan Penilaian Akhir diinput oleh Mentor.
+  </li>
+</ol>
+
+<p style="margin:12px 0 0;font-size:12px;color:#1d4ed8;">
+📎 <strong>Terlampir:</strong> Dokumen <strong>panduan-peserta-magang.pdf</strong> sebagai panduan lengkap penggunaan Dashboard Peserta SITANJAK.
+</p>
 
 </td>
 </tr>

@@ -224,7 +224,10 @@ export function normalizeLegacyEntry(
   return entry;
 }
 
-export function computeRecordDailyScore(rec: any): {
+export function computeRecordDailyScore(
+  rec: any,
+  options?: { isFirstDay?: boolean },
+): {
   dailyScore: number;
   inScore: number;
   outScore: number;
@@ -248,6 +251,18 @@ export function computeRecordDailyScore(rec: any): {
   const hasKoreksi = Boolean(rec?.koreksiNote);
   const normIn = normalizeLegacyEntry("checkIn", rec?.checkIn, hasKoreksi);
   const normOut = normalizeLegacyEntry("checkOut", rec?.checkOut, hasKoreksi);
+
+  if (options?.isFirstDay) {
+    return {
+      dailyScore: 100,
+      inScore: 100,
+      outScore: 100,
+      hasIn: Boolean(normIn),
+      hasOut: Boolean(normOut),
+      normIn,
+      normOut,
+    };
+  }
   const inScore = normIn?.score ?? 0;
   const outScore = normOut?.score ?? 0;
 
@@ -382,8 +397,39 @@ export function getFullInternshipWorkdaysUntilHMinus3(
 }
 
 /**
+ * Mengembalikan tanggal hari kerja pertama peserta magang (YYYY-MM-DD, WIB).
+ * Jika tanggalMulaiMagang jatuh pada akhir pekan atau hari libur nasional,
+ * maka hari kerja efektif pertama berikutnya yang dikembalikan untuk pemutihan hari pertama.
+ */
+export function getFirstInternshipWorkdayIso(
+  tanggalMulaiMagang?: string | null,
+  tanggalSelesaiMagang?: string | null,
+  holidayDates?: Set<string>,
+  overrideWorkdays?: Set<string>,
+): string | null {
+  const { startIso, cutoffEndIso } = getHMinus3CutoffIso(
+    tanggalMulaiMagang,
+    tanggalSelesaiMagang,
+  );
+  if (!startIso) return null;
+
+  const endCap =
+    cutoffEndIso && cutoffEndIso >= startIso
+      ? cutoffEndIso
+      : shiftIsoDate(startIso, 14);
+  const workdays = getWorkdaysInRange(
+    startIso,
+    endCap,
+    holidayDates,
+    overrideWorkdays,
+  );
+  return workdays.length > 0 ? workdays[0] : startIso;
+}
+
+/**
  * Menghitung skor kehadiran akhir peserta berdasarkan:
  * - Seluruh hari kerja selama periode magang sampai H-3 sebelum selesai magang (pembagi tetap sampai akhir magang H-3, bukan hanya sampai hari ini).
+ * - Hari kerja pertama magang otomatis diputihkan bernilai 100% meski terlambat, pulang cepat, lupa check-out, atau belum absen.
  * - Total nilai harian dari seluruh absensi peserta sampai H-3 (absensi setelah H-3 tidak dihitung).
  */
 export function calculateFinalAttendanceScore(
@@ -395,6 +441,8 @@ export function calculateFinalAttendanceScore(
 ): {
   totalHariHadir: number;
   praFiturCount: number;
+  firstDayAmnestyCount: number;
+  firstWorkdayIso: string | null;
   tidakAbsen: number;
   totalHariKerja: number;
   sumDailyScore: number;
@@ -408,6 +456,12 @@ export function calculateFinalAttendanceScore(
     tanggalSelesaiMagang,
   );
   const expectedWorkdays = getFullInternshipWorkdaysUntilHMinus3(
+    tanggalMulaiMagang,
+    tanggalSelesaiMagang,
+    holidayDates,
+    overrideWorkdays,
+  );
+  const firstWorkdayIso = getFirstInternshipWorkdayIso(
     tanggalMulaiMagang,
     tanggalSelesaiMagang,
     holidayDates,
@@ -428,6 +482,7 @@ export function calculateFinalAttendanceScore(
 
   let sumDailyScore = 0;
   let praFiturCount = 0;
+  let firstDayAmnestyCount = 0;
   let postFeatureRecordedDays = 0;
 
   if (expectedWorkdays.size > 0) {
@@ -435,6 +490,12 @@ export function calculateFinalAttendanceScore(
       // Hari kerja sebelum fitur absensi baru berlaku otomatis dinilai 100%
       if (effectiveDate && d < effectiveDate) {
         praFiturCount += 1;
+        sumDailyScore += 100;
+        continue;
+      }
+      // Hari kerja pertama magang otomatis diputihkan menjadi 100% meski telat / 0 record
+      if (firstWorkdayIso && d === firstWorkdayIso) {
+        firstDayAmnestyCount += 1;
         sumDailyScore += 100;
         continue;
       }
@@ -450,6 +511,9 @@ export function calculateFinalAttendanceScore(
       if (effectiveDate && d < effectiveDate) {
         praFiturCount += 1;
         sumDailyScore += 100;
+      } else if (firstWorkdayIso && d === firstWorkdayIso) {
+        firstDayAmnestyCount += 1;
+        sumDailyScore += 100;
       } else {
         postFeatureRecordedDays += 1;
         const { dailyScore } = computeRecordDailyScore(rec);
@@ -458,7 +522,8 @@ export function calculateFinalAttendanceScore(
     }
   }
 
-  const totalHariHadir = praFiturCount + postFeatureRecordedDays;
+  const totalHariHadir =
+    praFiturCount + firstDayAmnestyCount + postFeatureRecordedDays;
   const totalHariKerja =
     expectedWorkdays.size > 0
       ? Math.max(expectedWorkdays.size, totalHariHadir)
@@ -471,6 +536,8 @@ export function calculateFinalAttendanceScore(
   return {
     totalHariHadir,
     praFiturCount,
+    firstDayAmnestyCount,
+    firstWorkdayIso,
     tidakAbsen,
     totalHariKerja,
     sumDailyScore,

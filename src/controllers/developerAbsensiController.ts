@@ -21,6 +21,7 @@ import {
   calculateFinalAttendanceScore,
   computeRecordDailyScore,
   getAbsensiEffectiveDate,
+  getFirstInternshipWorkdayIso,
   getHMinus3CutoffIso,
   getMissedCutoffDateWib,
   getWorkdaysInRange,
@@ -447,6 +448,13 @@ export const getDeveloperPesertaAbsensiDetail = async (
 
     const byDate = buildRecordLookup(records);
 
+    const firstWorkdayIso = getFirstInternshipWorkdayIso(
+      peserta.tanggalMulaiMagang,
+      peserta.tanggalSelesaiMagang,
+      holidayConfig.holidayDates,
+      holidayConfig.overrideWorkdays,
+    );
+
     const workdays = expectedDates
       .slice()
       .sort((a, b) => b.localeCompare(a))
@@ -454,26 +462,34 @@ export const getDeveloperPesertaAbsensiDetail = async (
         const rec = byDate.get(dateIso);
         const unlock = unlockByDate.get(dateIso);
         const isPreFeature = Boolean(effectiveDate && dateIso < effectiveDate);
+        const isFirstDayAmnesty = Boolean(
+          firstWorkdayIso && dateIso === firstWorkdayIso,
+        );
 
         if (rec) {
-          const scored = computeRecordDailyScore(rec);
+          const scored = computeRecordDailyScore(rec, {
+            isFirstDay: isFirstDayAmnesty,
+          });
           const isLegacyDevRecord = isLegacyDevAdjustedRecord(rec);
           return {
             date: dateIso,
             recordId: String(rec._id),
             isPreFeature,
+            isFirstDayAmnesty,
             isVirtualMissed: false,
             canSetIzin: false,
             isLegacyDevRecord,
             unlockStatus: unlock?.status || null,
             attendanceMode: rec.attendanceMode || "masuk",
-            statusLabel:
-              rec.attendanceMode === "izin"
+            statusLabel: isFirstDayAmnesty
+              ? "Hari Pertama (Otomatis 100%)"
+              : rec.attendanceMode === "izin"
                 ? "Izin"
                 : rec.attendanceMode === "wfh"
                   ? "WFH"
                   : "Hadir",
-            dailyScore: isPreFeature ? 100 : scored.dailyScore,
+            dailyScore:
+              isPreFeature || isFirstDayAmnesty ? 100 : scored.dailyScore,
             checkInWIB: scored.normIn?.timeWIB || "",
             checkOutWIB: scored.normOut?.timeWIB || "",
             izinNote: rec.izinNote || "",
@@ -487,31 +503,37 @@ export const getDeveloperPesertaAbsensiDetail = async (
         const isOpenToday =
           dateIso === todayIso && missedCutoffIso < todayIso;
         const isPendingUnlock = unlock?.status === "pending";
+        const isAuto100 = isPreFeature || isFirstDayAmnesty;
 
         return {
           date: dateIso,
           recordId: null,
           isPreFeature,
-          isVirtualMissed: !isPreFeature && !isOpenToday,
-          canSetIzin: !isPreFeature && !isPendingUnlock && Boolean(peserta.userId),
+          isFirstDayAmnesty,
+          isVirtualMissed: !isAuto100 && !isOpenToday,
+          canSetIzin: !isAuto100 && !isPendingUnlock && Boolean(peserta.userId),
           isLegacyDevRecord: false,
           unlockStatus: unlock?.status || null,
           unlockInternalNote: unlock?.internalNote || "",
           attendanceMode: isPreFeature
             ? "pra_fitur"
-            : isPendingUnlock
-              ? "menunggu_izin_peserta"
-              : isOpenToday
-                ? "belum_absen_hari_ini"
-                : "tidak_absen",
+            : isFirstDayAmnesty
+              ? "pemutihan_hari_pertama"
+              : isPendingUnlock
+                ? "menunggu_izin_peserta"
+                : isOpenToday
+                  ? "belum_absen_hari_ini"
+                  : "tidak_absen",
           statusLabel: isPreFeature
             ? "Otomatis 100% (Pra-Fitur)"
-            : isPendingUnlock
-              ? "Menunggu Pengisian Peserta"
-              : isOpenToday
-                ? "Belum Absen (Hari Ini Masih Dibuka)"
-                : "Lupa Absen / Tidak Absen (0%)",
-          dailyScore: isPreFeature ? 100 : 0,
+            : isFirstDayAmnesty
+              ? "Otomatis 100% (Pemutihan Hari Pertama)"
+              : isPendingUnlock
+                ? "Menunggu Pengisian Peserta"
+                : isOpenToday
+                  ? "Belum Absen (Hari Ini Masih Dibuka)"
+                  : "Lupa Absen / Tidak Absen (0%)",
+          dailyScore: isAuto100 ? 100 : 0,
           checkInWIB: "",
           checkOutWIB: "",
           izinNote: "",

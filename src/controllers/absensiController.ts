@@ -9,6 +9,7 @@ import Logbook from "../models/Logbook";
 import IzinUnlock from "../models/IzinUnlock";
 import {
   getAbsensiEffectiveDate,
+  getFirstInternshipWorkdayIso,
   getHMinus3CutoffIso,
   getFullInternshipWorkdaysUntilHMinus3,
 } from "../utils/absensiScoring";
@@ -391,21 +392,59 @@ async function validateActiveInternship(
 export const getTodayAbsensi = async (req: any, res: Response) => {
   try {
     const userId = req.user.id;
+    const email = String(req.user.email || "").trim().toLowerCase();
     const nowWib = getNowWIB();
     const todayIso = toIsoDate(nowWib);
 
     await ensureDefaultHolidaysSeeded();
 
-    const [record, logbookExists, holidayStatus, activeTolerance] =
-      await Promise.all([
-        Absensi.findOne({
-          user: userId,
-          date: todayIso,
-        }),
-        Logbook.exists({ user: userId, date: todayIso }),
-        isHolidayWib(todayIso),
-        AttendanceTolerance.findOne({ date: todayIso }).lean(),
-      ]);
+    const emailRegex = email
+      ? new RegExp(`^${escapeRegex(email)}$`, "i")
+      : null;
+
+    const [
+      record,
+      logbookExists,
+      holidayStatus,
+      activeTolerance,
+      holidayConfig,
+      pendaftaran,
+    ] = await Promise.all([
+      Absensi.findOne({
+        user: userId,
+        date: todayIso,
+      }),
+      Logbook.exists({ user: userId, date: todayIso }),
+      isHolidayWib(todayIso),
+      AttendanceTolerance.findOne({ date: todayIso }).lean(),
+      getHolidayConfigSets(),
+      Pendaftaran.findOne({
+        status: "Disetujui",
+        $or: [
+          { "peserta.user": userId },
+          ...(emailRegex ? [{ "peserta.email": emailRegex }] : []),
+        ],
+      })
+        .sort({ createdAt: -1 })
+        .select("peserta.user peserta.email peserta.tanggalMulaiMagang peserta.tanggalSelesaiMagang peserta.statusMagang")
+        .lean(),
+    ]);
+
+    const peserta = (pendaftaran as any)?.peserta?.find(
+      (p: any) =>
+        p.user?.toString() === userId ||
+        (email && p.email?.toLowerCase() === email),
+    );
+    const firstWorkdayIso =
+      peserta && peserta.statusMagang !== "Tidak Magang"
+        ? getFirstInternshipWorkdayIso(
+            peserta.tanggalMulaiMagang,
+            peserta.tanggalSelesaiMagang,
+            holidayConfig.holidayDates,
+            holidayConfig.overrideWorkdays,
+          )
+        : null;
+    const isFirstWorkday = Boolean(firstWorkdayIso && todayIso === firstWorkdayIso);
 
     return res.json({
       date: todayIso,
@@ -418,6 +457,8 @@ export const getTodayAbsensi = async (req: any, res: Response) => {
       wfhReason: holidayStatus.isWfhDay
         ? holidayStatus.reason || "Hari Kerja WFH"
         : null,
+      isFirstWorkday,
+      firstWorkdayIso,
       tolerance: activeTolerance
         ? {
             date: (activeTolerance as any).date,
@@ -496,6 +537,15 @@ export const getAbsensiSummary = async (req: any, res: Response) => {
             overrideWorkdays,
           )
         : new Set<string>();
+    const firstWorkdayIso =
+      peserta && peserta.statusMagang !== "Tidak Magang"
+        ? getFirstInternshipWorkdayIso(
+            peserta.tanggalMulaiMagang,
+            peserta.tanggalSelesaiMagang,
+            holidayDates,
+            overrideWorkdays,
+          )
+        : null;
 
     const attendedDates = new Set<string>();
     let sumDaily = 0;
@@ -510,6 +560,9 @@ export const getAbsensiSummary = async (req: any, res: Response) => {
       if (hMinus3Iso && r.date > hMinus3Iso) continue;
       if (expectedDates.size > 0 && !expectedDates.has(r.date)) continue;
       if (effectiveDate && expectedDates.size > 0 && r.date < effectiveDate) {
+        continue;
+      }
+      if (firstWorkdayIso && expectedDates.size > 0 && r.date === firstWorkdayIso) {
         continue;
       }
 
@@ -544,9 +597,19 @@ export const getAbsensiSummary = async (req: any, res: Response) => {
 
     let missedDays = 0;
     let preFeatureDays = 0;
+    let firstDayAmnestyDays = 0;
     for (const d of expectedDates) {
       if (effectiveDate && d < effectiveDate) {
         preFeatureDays++;
+        sumDaily += 100;
+        sumIn += 100;
+        countIn++;
+        sumOut += 100;
+        countOut++;
+        continue;
+      }
+      if (firstWorkdayIso && d === firstWorkdayIso) {
+        firstDayAmnestyDays++;
         sumDaily += 100;
         sumIn += 100;
         countIn++;
@@ -559,12 +622,15 @@ export const getAbsensiSummary = async (req: any, res: Response) => {
       }
     }
 
-    const totalDays = attendedDates.size + preFeatureDays;
+    const totalDays =
+      attendedDates.size + preFeatureDays + firstDayAmnestyDays;
     const effectiveTotalDays = totalDays + missedDays;
 
     return res.json({
       totalDays,
       preFeatureDays,
+      firstDayAmnestyDays,
+      firstWorkdayIso,
       missedDays,
       effectiveTotalDays,
       averageScore:
@@ -691,14 +757,30 @@ export const submitCheckIn = async (req: any, res: Response) => {
       });
     }
 
-    const activeTolerance: any = await AttendanceTolerance.findOne({
-      date: todayIso,
-    }).lean();
-    const { timeStatus, timeStatusLabel, diffMinutes, score } =
-      evaluateCheckInTime(
-        nowWib,
-        activeTolerance?.checkInLimitTime || "08:00",
-      );
+    const [activeTolerance, holidayConfig] = await Promise.all([
+      AttendanceTolerance.findOne({ date: todayIso }).lean(),
+      getHolidayConfigSets(),
+    ]);
+    const firstWorkdayIso = getFirstInternshipWorkdayIso(
+      activeCheck.peserta?.tanggalMulaiMagang,
+      activeCheck.peserta?.tanggalSelesaiMagang,
+      holidayConfig.holidayDates,
+      holidayConfig.overrideWorkdays,
+    );
+    const isFirstWorkday = Boolean(
+      firstWorkdayIso && todayIso === firstWorkdayIso,
+    );
+
+    const rawEval = evaluateCheckInTime(
+      nowWib,
+      (activeTolerance as any)?.checkInLimitTime || "08:00",
+    );
+    const timeStatus = isFirstWorkday ? "on_time" : rawEval.timeStatus;
+    const timeStatusLabel = isFirstWorkday
+      ? "Hari Pertama Magang (Pemutihan 100%)"
+      : rawEval.timeStatusLabel;
+    const diffMinutes = rawEval.diffMinutes;
+    const score = isFirstWorkday ? 100 : rawEval.score;
 
     const checkInEntry = {
       time: new Date(),
@@ -719,7 +801,7 @@ export const submitCheckIn = async (req: any, res: Response) => {
       attemptCount: 1,
     };
 
-    const dailyScore = Math.round(score / 2);
+    const dailyScore = isFirstWorkday ? 100 : Math.round(score / 2);
 
     const saved = await Absensi.findOneAndUpdate(
       { user: userId, date: todayIso },
@@ -857,12 +939,28 @@ export const submitCheckOut = async (req: any, res: Response) => {
     );
     const isInsideBpom =
       distanceMeters <= BBPOM_PALEMBANG_COORD.radiusMeters;
-    const { timeStatus, timeStatusLabel, diffMinutes, score } =
-      evaluateCheckOutTime(nowWib, hasNote);
+    const holidayConfig = await getHolidayConfigSets();
+    const firstWorkdayIso = getFirstInternshipWorkdayIso(
+      activeCheck.peserta?.tanggalMulaiMagang,
+      activeCheck.peserta?.tanggalSelesaiMagang,
+      holidayConfig.holidayDates,
+      holidayConfig.overrideWorkdays,
+    );
+    const isFirstWorkday = Boolean(
+      firstWorkdayIso && todayIso === firstWorkdayIso,
+    );
+
+    const rawEval = evaluateCheckOutTime(nowWib, hasNote);
+    const timeStatus = isFirstWorkday ? "on_time" : rawEval.timeStatus;
+    const timeStatusLabel = isFirstWorkday
+      ? "Hari Pertama Magang (Pemutihan 100%)"
+      : rawEval.timeStatusLabel;
+    const diffMinutes = rawEval.diffMinutes;
+    const score = isFirstWorkday ? 100 : rawEval.score;
 
     const prevPhotoPath = existing.checkOut?.photoPath;
     const prevAttempts = existing.checkOut?.attemptCount || 0;
-    const checkInScore = existing.checkIn?.score ?? 0;
+    const checkInScore = isFirstWorkday ? 100 : existing.checkIn?.score ?? 0;
 
     existing.checkOut = {
       time: new Date(),
@@ -883,7 +981,9 @@ export const submitCheckOut = async (req: any, res: Response) => {
       keterangan: hasNote ? keteranganRaw : "",
       attemptCount: prevAttempts + 1,
     };
-    existing.dailyScore = Math.round((checkInScore + score) / 2);
+    existing.dailyScore = isFirstWorkday
+      ? 100
+      : Math.round((checkInScore + score) / 2);
 
     await existing.save();
 
@@ -1380,6 +1480,19 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
               ? "wfh"
               : "masuk";
 
+        const firstWorkdayIso =
+          meta && meta.statusMagang !== "Tidak Magang"
+            ? getFirstInternshipWorkdayIso(
+                meta.tanggalMulaiMagang,
+                meta.tanggalSelesaiMagang,
+                holidayDates,
+                overrideWorkdays,
+              )
+            : null;
+        const isFirstDayRecord = Boolean(
+          firstWorkdayIso && rec.date && rec.date === firstWorkdayIso,
+        );
+
         const isPreFeatureRecord = Boolean(
           effectiveDate &&
             rec.date &&
@@ -1397,12 +1510,15 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
             ? null
             : normalizeLegacyEntry("checkOut", rec.checkOut, hasKoreksi);
 
-        if (isPreFeatureRecord) {
+        if (isPreFeatureRecord || isFirstDayRecord) {
+          const overrideLabel = isPreFeatureRecord
+            ? "Pra-Fitur (100%)"
+            : "Hari Pertama (Pemutihan 100%)";
           if (normIn) {
             normIn = {
               ...normIn,
               timeStatus: "on_time",
-              timeStatusLabel: "Pra-Fitur (100%)",
+              timeStatusLabel: overrideLabel,
               diffMinutes: 0,
               score: 100,
             };
@@ -1411,7 +1527,7 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
             normOut = {
               ...normOut,
               timeStatus: "on_time",
-              timeStatusLabel: "Pra-Fitur (100%)",
+              timeStatusLabel: overrideLabel,
               diffMinutes: 0,
               score: 100,
             };
@@ -1424,23 +1540,25 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
         const isCheckOutOutside = Boolean(
           normOut?.location && !normOut.location.isInsideBpom,
         );
-        const isAnyOutside = isPreFeatureRecord
-          ? false
-          : attendanceMode === "izin"
+        const isAnyOutside =
+          isPreFeatureRecord || isFirstDayRecord
             ? false
-            : isCheckInOutside || isCheckOutOutside;
+            : attendanceMode === "izin"
+              ? false
+              : isCheckInOutside || isCheckOutOutside;
 
         const inScore = normIn?.score ?? 0;
         const outScore = normOut?.score ?? 0;
-        const dailyScore = isPreFeatureRecord
-          ? 100
-          : attendanceMode === "izin"
+        const dailyScore =
+          isPreFeatureRecord || isFirstDayRecord
             ? 100
-            : hasKoreksi && typeof rec.dailyScore === "number" && rec.dailyScore > 0
-              ? rec.dailyScore
-              : normOut
-                ? Math.round((inScore + outScore) / 2)
-                : Math.round(inScore / 2);
+            : attendanceMode === "izin"
+              ? 100
+              : hasKoreksi && typeof rec.dailyScore === "number" && rec.dailyScore > 0
+                ? rec.dailyScore
+                : normOut
+                  ? Math.round((inScore + outScore) / 2)
+                  : Math.round(inScore / 2);
 
         return {
           _id: rec._id,
@@ -1452,8 +1570,14 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
           subPosisi,
           institusi,
           mentorName,
-          attendanceMode: attendanceMode as "masuk" | "wfh" | "izin" | "tidak_absen",
+          attendanceMode: attendanceMode as
+            | "masuk"
+            | "wfh"
+            | "izin"
+            | "tidak_absen"
+            | "pemutihan_hari_pertama",
           isVirtualMissed: false,
+          isFirstDayAmnesty: isFirstDayRecord,
           izinNote: rec.izinNote || "",
           izinSubmittedWIB: rec.izinSubmittedWIB || "",
           checkIn: normIn,
@@ -1536,6 +1660,13 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
           overrideWorkdays,
         );
 
+        const firstWorkdayIso = getFirstInternshipWorkdayIso(
+          ps.tanggalMulaiMagang,
+          ps.tanggalSelesaiMagang,
+          holidayDates,
+          overrideWorkdays,
+        );
+
         for (const d of expectedDates) {
           // Jangan tampilkan hari kerja sebelum fitur absensi baru berlaku sebagai tidak_absen (0%)
           if (effectiveDate && d < effectiveDate) continue;
@@ -1543,6 +1674,35 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
             ps.userId && recordedByUserKey.has(`uid:${ps.userId}__${d}`);
           const hasByEmail = recordedByUserKey.has(`email:${ps.email}__${d}`);
           if (hasByUid || hasByEmail) continue;
+
+          if (firstWorkdayIso && d === firstWorkdayIso) {
+            if (areaFilter === "" || areaFilter === "all") {
+              virtualMissedItems.push({
+                _id: `firstday_${ps.email}_${d}`,
+                date: d,
+                userId: ps.userId || "",
+                email: ps.email,
+                namaPeserta: ps.nama,
+                posisi: ps.posisi,
+                subPosisi: ps.subPosisi || "",
+                institusi: ps.institusi,
+                mentorName: ps.mentorName,
+                attendanceMode: "pemutihan_hari_pertama",
+                isVirtualMissed: false,
+                isFirstDayAmnesty: true,
+                izinNote: "",
+                izinSubmittedWIB: "",
+                checkIn: null,
+                checkOut: null,
+                dailyScore: 100,
+                isAnyOutside: false,
+                koreksiNote: "",
+                koreksiBy: null,
+                koreksiAt: null,
+              });
+            }
+            continue;
+          }
 
           virtualMissedItems.push({
             _id: `missed_${ps.email}_${d}`,
@@ -1556,6 +1716,7 @@ export const getManageAbsensiList = async (req: any, res: Response) => {
             mentorName: ps.mentorName,
             attendanceMode: "tidak_absen",
             isVirtualMissed: true,
+            isFirstDayAmnesty: false,
             izinNote: "",
             izinSubmittedWIB: "",
             checkIn: null,
@@ -1759,6 +1920,15 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
         holidayDates,
         overrideWorkdays,
       );
+      const psFirstWorkdayIso =
+        acc.statusMagang !== "Tidak Magang"
+          ? getFirstInternshipWorkdayIso(
+              acc.tanggalMulaiMagang,
+              acc.tanggalSelesaiMagang,
+              holidayDates,
+              overrideWorkdays,
+            )
+          : null;
 
       // Abaikan absensi di luar periode magang atau setelah H-3 selesai magang
       if (rec.date) {
@@ -1774,6 +1944,10 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           psStartIso &&
           rec.date < effectiveDate
         ) {
+          continue;
+        }
+        // Hari pertama magang otomatis diputihkan 100%
+        if (psFirstWorkdayIso && rec.date === psFirstWorkdayIso) {
           continue;
         }
         acc.attendedDates.add(rec.date);
@@ -1830,6 +2004,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
       .map((acc) => {
         let tidakAbsen = 0;
         let praFiturCount = 0;
+        let firstDayAmnestyCount = 0;
         const missedDates: string[] = [];
         if (acc.statusMagang !== "Tidak Magang") {
           const { startIso: rawStartIso, cutoffEndIso: hMinus3Iso } =
@@ -1837,6 +2012,12 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
               acc.tanggalMulaiMagang,
               acc.tanggalSelesaiMagang,
             );
+          const firstWorkdayIso = getFirstInternshipWorkdayIso(
+            acc.tanggalMulaiMagang,
+            acc.tanggalSelesaiMagang,
+            holidayDates,
+            overrideWorkdays,
+          );
           let startIso = rawStartIso;
           let endIso = hMinus3Iso;
           let cutoffEndIso =
@@ -1869,6 +2050,10 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
               praFiturCount += 1;
               continue;
             }
+            if (firstWorkdayIso && d === firstWorkdayIso) {
+              firstDayAmnestyCount += 1;
+              continue;
+            }
             if (!acc.attendedDates.has(d)) {
               tidakAbsen += 1;
               missedDates.push(d);
@@ -1877,13 +2062,18 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           missedDates.sort((a, b) => b.localeCompare(a));
         }
 
-        const totalHari = acc.totalHari + praFiturCount;
+        const totalHari = acc.totalHari + praFiturCount + firstDayAmnestyCount;
         const totalHariKerja = totalHari + tidakAbsen;
-        const sumInScore = acc.sumInScore + praFiturCount * 100;
-        const sumOutScore = acc.sumOutScore + praFiturCount * 100;
-        const sumDailyScore = acc.sumDailyScore + praFiturCount * 100;
-        const effectiveInCount = acc.countIn + praFiturCount + tidakAbsen;
-        const effectiveOutCount = acc.countOut + praFiturCount + tidakAbsen;
+        const sumInScore =
+          acc.sumInScore + (praFiturCount + firstDayAmnestyCount) * 100;
+        const sumOutScore =
+          acc.sumOutScore + (praFiturCount + firstDayAmnestyCount) * 100;
+        const sumDailyScore =
+          acc.sumDailyScore + (praFiturCount + firstDayAmnestyCount) * 100;
+        const effectiveInCount =
+          acc.countIn + praFiturCount + firstDayAmnestyCount + tidakAbsen;
+        const effectiveOutCount =
+          acc.countOut + praFiturCount + firstDayAmnestyCount + tidakAbsen;
 
         return {
           email: acc.email,
@@ -1895,6 +2085,7 @@ export const getManageRekapPeserta = async (req: any, res: Response) => {
           statusMagang: acc.statusMagang,
           totalHari,
           praFiturCount,
+          firstDayAmnestyCount,
           wfhCount: acc.wfhCount,
           izinCount: acc.izinCount,
           tidakAbsen,

@@ -6,7 +6,10 @@ import Role from "../models/Role";
 import Pendaftaran from "../models/pendaftaran"; // ✅ INI YANG KURANG
 import { isStrongPassword } from "../utils/generatePassword";
 import { sendEmail } from "../utils/sendEmail";
-import { pesertaEmailTemplate } from "../utils/emailTemplate";
+import {
+  getPanduanPesertaAttachments,
+  pesertaEmailTemplate,
+} from "../utils/emailTemplate";
 import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
 import {
   cleanupAbsensiPhotosForUser,
@@ -98,7 +101,150 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
       });
     }
 
-    /* VALIDASI PENDAFTARAN LANGSUNG */
+    const emailRegex = new RegExp(`^${escapeRegex(cleanEmail)}$`, "i");
+
+    /* CEK EMAIL USER & PENDAFTARAN */
+    const [existingUser, existingPendaftaranList, rolePeserta, jenisLookup] =
+      await Promise.all([
+        User.findOne({ email: emailRegex }).select("_id").lean(),
+        Pendaftaran.find({
+          status: { $ne: "Ditolak" },
+          "peserta.email": emailRegex,
+        }).sort({ createdAt: -1 }),
+        Role.findOne({ name: "peserta" }),
+        getJenisInstansiLookup(),
+      ]);
+
+    if (existingUser) {
+      return res.status(409).json({
+        message: "Email sudah terdaftar pada akun pengguna",
+      });
+    }
+
+    if (!rolePeserta) {
+      return res.status(500).json({
+        message: "Role peserta belum tersedia",
+      });
+    }
+
+    const existingApprovedDoc =
+      existingPendaftaranList.find((d) => d.status === "Disetujui") ||
+      existingPendaftaranList[0] ||
+      null;
+
+    const isDirectCreateRequest = Boolean(
+      cleanPosisi ||
+        cleanAsalJenis ||
+        cleanAsalNama ||
+        tanggalMulaiMagang ||
+        tanggalSelesaiMagang,
+    );
+
+    /* JALUR 1: BUATKAN AKUN UNTUK PESERTA YANG SUDAH ADA DI DATA PENDAFTARAN (mis. dari ViewPendaftaran) */
+    if (existingApprovedDoc && !isDirectCreateRequest) {
+      const matchedSubdoc: any = (existingApprovedDoc.peserta || []).find(
+        (p: any) => normalizeEmail(p?.email) === cleanEmail,
+      );
+
+      const psAsalJenis = String(matchedSubdoc?.asal?.jenis || "").trim();
+      const psJenisCfg = psAsalJenis
+        ? jenisLookup.get(normalizeNameKey(psAsalJenis))
+        : undefined;
+      const psIsSiswa =
+        psJenisCfg?.jenjangDefault === "SMA/SMK" ||
+        psAsalJenis.toUpperCase() === "SMK" ||
+        psAsalJenis.toUpperCase() === "SMA";
+      const psJenjang: "Mahasiswa" | "SMA/SMK" | "" = psIsSiswa
+        ? "SMA/SMK"
+        : psJenisCfg?.jenjangDefault === "Mahasiswa" ||
+            psAsalJenis.toLowerCase() === "universitas"
+          ? "Mahasiswa"
+          : "";
+
+      const psJurusan = String(matchedSubdoc?.jurusan || "").trim();
+      const psNim = psIsSiswa ? "" : String(matchedSubdoc?.nim || "").trim();
+      const psNisn = psIsSiswa
+        ? String(matchedSubdoc?.nisn || matchedSubdoc?.nim || "").trim()
+        : "";
+      const psKategori = resolveKategoriMagang(
+        psJurusan,
+        matchedSubdoc?.kategoriMagang,
+      );
+
+      const hashedPassword = await bcrypt.hash(cleanPassword, 10);
+      const user = await User.create({
+        name: cleanName,
+        email: cleanEmail,
+        password: hashedPassword,
+        roles: [rolePeserta._id],
+        status: "Aktif",
+        jurusan: psJurusan,
+        kategoriMagang: psKategori,
+        nim: psNim,
+        nisn: psNisn,
+        jenjangPendidikan: psJenjang,
+        wa: String(matchedSubdoc?.wa || cleanWa || "").trim(),
+        periode:
+          periode ||
+          (matchedSubdoc?.tanggalMulaiMagang
+            ? String(matchedSubdoc.tanggalMulaiMagang).slice(0, 4)
+            : new Date().getFullYear().toString()),
+      });
+
+      // Tautkan user._id ke subdokumen peserta di pendaftaran terkait
+      for (const daftar of existingPendaftaranList) {
+        let changed = false;
+        for (const ps of daftar.peserta as any[]) {
+          if (normalizeEmail(ps?.email) === cleanEmail && !ps.user) {
+            ps.user = user._id;
+            changed = true;
+          }
+        }
+        if (changed) {
+          daftar.markModified("peserta");
+          await daftar.save().catch((err) => {
+            console.error("[LINK USER TO PENDAFTARAN]", err);
+          });
+        }
+      }
+
+      const emailSent = await sendEmail({
+        to: cleanEmail,
+        subject: "Akun Magang Anda Telah Dibuat",
+        html: pesertaEmailTemplate({
+          name: cleanName,
+          email: cleanEmail,
+          password: cleanPassword,
+        }),
+        attachments: getPanduanPesertaAttachments(),
+      });
+
+      return res.status(201).json({
+        message: emailSent
+          ? "Akun peserta berhasil dibuat & email terkirim"
+          : "Akun peserta berhasil dibuat, namun pengiriman email gagal.",
+        emailSent,
+        user: {
+          id: user._id,
+          name: user.name,
+          email: user.email,
+          status: user.status,
+          posisi: matchedSubdoc?.posisi || "",
+          subPosisi: matchedSubdoc?.subPosisi || "",
+          tanggalMulaiMagang: matchedSubdoc?.tanggalMulaiMagang || "",
+          tanggalSelesaiMagang: matchedSubdoc?.tanggalSelesaiMagang || "",
+        },
+      });
+    }
+
+    if (existingApprovedDoc) {
+      return res.status(409).json({
+        message:
+          "Email ini sudah tercatat pada Data Pendaftaran aktif/disetujui. Silakan kelola atau buatkan akun melalui halaman Data Pendaftaran.",
+      });
+    }
+
+    /* JALUR 2: VALIDASI PENDAFTARAN LANGSUNG DARI MENU MANAJEMEN AKUN */
     if (!cleanPosisi) {
       return res.status(400).json({
         message: "Formasi / Unit Kerja magang wajib dipilih",
@@ -125,32 +271,6 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
       });
     }
 
-    const emailRegex = new RegExp(`^${escapeRegex(cleanEmail)}$`, "i");
-
-    /* CEK EMAIL USER & PENDAFTARAN */
-    const [existingUser, existingPendaftaran] = await Promise.all([
-      User.findOne({ email: emailRegex }).select("_id").lean(),
-      Pendaftaran.findOne({
-        status: { $ne: "Ditolak" },
-        "peserta.email": emailRegex,
-      })
-        .select("_id status")
-        .lean(),
-    ]);
-
-    if (existingUser) {
-      return res.status(409).json({
-        message: "Email sudah terdaftar pada akun pengguna",
-      });
-    }
-
-    if (existingPendaftaran) {
-      return res.status(409).json({
-        message:
-          "Email ini sudah tercatat pada Data Pendaftaran aktif/disetujui. Silakan kelola atau buatkan akun melalui halaman Data Pendaftaran.",
-      });
-    }
-
     /* VALIDASI FORMASI & SUB-BAGIAN */
     const posisiResult = await resolveNormalizedFormasiPosisi(
       cleanPosisi,
@@ -162,7 +282,6 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
     }
 
     /* VALIDASI JENIS INSTANSI & JURUSAN */
-    const jenisLookup = await getJenisInstansiLookup();
     const matchedJenisCfg = jenisLookup.get(normalizeNameKey(cleanAsalJenis));
     const resolvedAsalJenis = matchedJenisCfg?.kode || cleanAsalJenis;
     const requireJurusan = matchedJenisCfg
@@ -195,14 +314,6 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
         });
       }
       resolvedMentorId = new mongoose.Types.ObjectId(cleanMentorId);
-    }
-
-    /* ROLE PESERTA */
-    const rolePeserta = await Role.findOne({ name: "peserta" });
-    if (!rolePeserta) {
-      return res.status(500).json({
-        message: "Role peserta belum tersedia",
-      });
     }
 
     const isSiswaGroup =
@@ -293,21 +404,16 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
     });
 
     /* KIRIM EMAIL */
-    let emailSent = true;
-    try {
-      await sendEmail({
-        to: cleanEmail,
-        subject: "Akun & Penempatan Magang Anda Telah Dibuat",
-        html: pesertaEmailTemplate({
-          name: cleanName,
-          email: cleanEmail,
-          password: cleanPassword,
-        }),
-      });
-    } catch (emailErr) {
-      emailSent = false;
-      console.error("[CREATE PESERTA SEND EMAIL ERROR]", emailErr);
-    }
+    const emailSent = await sendEmail({
+      to: cleanEmail,
+      subject: "Akun & Penempatan Magang Anda Telah Dibuat",
+      html: pesertaEmailTemplate({
+        name: cleanName,
+        email: cleanEmail,
+        password: cleanPassword,
+      }),
+      attachments: getPanduanPesertaAttachments(),
+    });
 
     return res.status(201).json({
       message: emailSent

@@ -6,7 +6,10 @@ import Role from "../models/Role";
 import { Multer } from "multer";
 import { sendEmail } from "../utils/sendEmail";
 import { generateStrongPassword } from "../utils/generatePassword";
-import { pesertaEmailTemplate } from "../utils/emailTemplate";
+import {
+  getPanduanPesertaAttachments,
+  pesertaEmailTemplate,
+} from "../utils/emailTemplate";
 import {
   diterimaMagangEmail,
   ditolakMagangEmail,
@@ -771,6 +774,7 @@ export const updateStatus = async (req: MulterRequest, res: Response) => {
                       email: normalizedEmail,
                       password: plainPassword,
                     }),
+                    attachments: getPanduanPesertaAttachments(),
                   });
                 } catch (credMailError) {
                   console.error(
@@ -1340,6 +1344,7 @@ export const recreatePesertaAccounts = async (req: Request, res: Response) => {
             email: targetEmail,
             password: plainPassword,
           }),
+          attachments: getPanduanPesertaAttachments(),
         });
 
         results.push({
