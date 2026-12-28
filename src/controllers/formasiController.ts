@@ -38,6 +38,39 @@ const getCurrentMonthKeyWib = (): string => {
     .slice(0, 7);
 };
 
+const getCurrentDateIsoWib = (): string => {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+};
+
+const countAktifBreakdownByWibDate = (
+  statusList: string[],
+  mulaiList: string[],
+  selesaiList: string[],
+  todayIso: string,
+): { sedangMagang: number; belumWaktuMagang: number } => {
+  let sedangMagang = 0;
+  let belumWaktuMagang = 0;
+
+  statusList.forEach((statusRaw, idx) => {
+    if (statusRaw === "Selesai Magang" || statusRaw === "Tidak Magang") return;
+
+    const startIso = toIsoDateOnly(mulaiList[idx]);
+    const endIso = toIsoDateOnly(selesaiList[idx]);
+
+    if (endIso && todayIso > endIso) return;
+    if (
+      (startIso && todayIso < startIso) ||
+      (!startIso && statusRaw === "Belum Waktu Magang")
+    ) {
+      belumWaktuMagang += 1;
+    } else {
+      sedangMagang += 1;
+    }
+  });
+
+  return { sedangMagang, belumWaktuMagang };
+};
+
 export const toIsoDateOnly = (value?: string): string | null => {
   if (!value) return null;
   const trimmed = String(value).trim();
@@ -232,6 +265,7 @@ export const getFormasi = async (req: Request, res: Response) => {
     ]);
 
     const currentMonthKey = getCurrentMonthKeyWib();
+    const todayIsoWib = getCurrentDateIsoWib();
 
     // Gabungkan data
     const result = formasi.map((item) => {
@@ -317,6 +351,13 @@ export const getFormasi = async (req: Request, res: Response) => {
             : acc;
         }, 0);
 
+        const subBreakdown = countAktifBreakdownByWibDate(
+          subStatusList,
+          subMulai,
+          subSelesaiList,
+          todayIsoWib,
+        );
+
         return {
           kode: sub.kode,
           title: sub.title,
@@ -324,6 +365,8 @@ export const getFormasi = async (req: Request, res: Response) => {
           kuotaDefault: subKuotaDefault,
           kuotaBulanan: subKuotaBulanan,
           jumlahPendaftar: subAktif,
+          jumlahSedangMagang: subBreakdown.sedangMagang,
+          jumlahBelumWaktuMagang: subBreakdown.belumWaktuMagang,
           jumlahSelesaiMagang: subSelesai,
           sisaKuota: Math.max(0, subKuotaBulanIni - subTerisiBulanIni),
           statusMagang: subStatusList,
@@ -352,6 +395,12 @@ export const getFormasi = async (req: Request, res: Response) => {
       }, 0);
 
       const sisaKuota = Math.max(0, kuotaBulanIni - terisiBulanIni);
+      const itemBreakdown = countAktifBreakdownByWibDate(
+        statusMagangList,
+        mulaiList,
+        selesaiList,
+        todayIsoWib,
+      );
 
       return {
         _id: item._id,
@@ -365,6 +414,8 @@ export const getFormasi = async (req: Request, res: Response) => {
         kode: item.kode || item.title.toUpperCase().replace(/\s/g, "-"),
 
         jumlahPendaftar,
+        jumlahSedangMagang: itemBreakdown.sedangMagang,
+        jumlahBelumWaktuMagang: itemBreakdown.belumWaktuMagang,
         jumlahSelesaiMagang,
         sisaKuota,
 
