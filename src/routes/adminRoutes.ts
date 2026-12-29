@@ -24,6 +24,8 @@ import {
 import {
   getAllPendaftaran,
   updateStatus,
+  resendAcceptedWhatsapp,
+  resendBulkAcceptedWhatsapp,
   setMentorPeserta,
 } from "../controllers/pendaftaran.controller";
 
@@ -57,6 +59,20 @@ router.get(
   authMiddleware,
   roleMiddleware(["admin", "superadmin"]),
   getAllPendaftaran,
+);
+
+router.post(
+  "/pendaftaran/resend-whatsapp-bulk",
+  authMiddleware,
+  roleMiddleware(["admin", "superadmin"]),
+  resendBulkAcceptedWhatsapp,
+);
+
+router.post(
+  "/pendaftaran/:id/resend-whatsapp",
+  authMiddleware,
+  roleMiddleware(["admin", "superadmin"]),
+  resendAcceptedWhatsapp,
 );
 
 router.put(

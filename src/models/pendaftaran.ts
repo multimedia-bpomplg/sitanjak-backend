@@ -35,6 +35,9 @@ interface IPeserta {
     | "Sedang Magang"
     | "Selesai Magang"
     | "Tidak Magang";
+  waNotifStatus?: "pending" | "sent" | "failed";
+  waNotifError?: string;
+  waNotifSentAt?: Date | null;
 }
 
 export interface IPendaftaran extends Document {
@@ -111,6 +114,18 @@ const PesertaSchema = new Schema<IPeserta>(
         "Tidak Magang",
       ],
       default: "Menunggu",
+    },
+    waNotifStatus: {
+      type: String,
+      enum: ["pending", "sent", "failed"],
+    },
+    waNotifError: {
+      type: String,
+      default: "",
+    },
+    waNotifSentAt: {
+      type: Date,
+      default: null,
     },
   },
   { _id: false },

@@ -9,6 +9,7 @@ import { generateStrongPassword } from "../utils/generatePassword";
 import {
   getPanduanPesertaAttachments,
   pesertaEmailTemplate,
+  resolvePanduanPesertaPath,
 } from "../utils/emailTemplate";
 import {
   diterimaMagangEmail,
@@ -21,8 +22,12 @@ import {
   overlapsMonth,
   toIsoDateOnly,
 } from "./formasiController";
-import { sendWhatsapp } from "../utils/sendWhatsapp";
-import { sendWhatsappGroup } from "../utils/whatsappClient";
+import { sendWhatsappWithPdf } from "../utils/sendWhatsapp";
+import {
+  getStatus as getWhatsappStatus,
+  sendWhatsappGroup,
+} from "../utils/whatsappClient";
+import { buildDiterimaWhatsappMessage } from "../utils/whatsappTemplates";
 import { createNotification } from "../services/notificationService";
 import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
 import {
@@ -692,6 +697,21 @@ export const updateStatus = async (req: MulterRequest, res: Response) => {
       });
     }
 
+    const waGatewayConnected =
+      status === "Disetujui" ? getWhatsappStatus() === "connected" : false;
+
+    if (status === "Disetujui") {
+      pendaftaran.peserta.forEach((p: any) => {
+        if (p.statusMagang === "Tidak Magang") return;
+        p.waNotifStatus = waGatewayConnected ? "pending" : "failed";
+        p.waNotifError = waGatewayConnected
+          ? ""
+          : "WhatsApp Gateway belum terkoneksi saat persetujuan diproses";
+        p.waNotifSentAt = null;
+      });
+      pendaftaran.markModified("peserta");
+    }
+
     if (status === "Ditolak") {
       pendaftaran.peserta.forEach((p) => {
         p.statusMagang = "Tidak Magang";
@@ -815,6 +835,17 @@ export const updateStatus = async (req: MulterRequest, res: Response) => {
       }),
     );
 
+    /* ================= NOTIFIKASI WHATSAPP PESERTA DITERIMA ================= */
+
+    if (status === "Disetujui" && waGatewayConnected) {
+      const targetId = String(pendaftaran._id);
+      setImmediate(() => {
+        void dispatchAcceptedWhatsappNotifications(targetId).catch((err) => {
+          console.error("❌ [WA DISPATCH DISETUJUI] Error:", err);
+        });
+      });
+    }
+
     /* ================= RESPONSE ================= */
 
     return res.json({
@@ -823,6 +854,7 @@ export const updateStatus = async (req: MulterRequest, res: Response) => {
           ? `Status berhasil diperbarui, email terkirim, dan ${accountsCreated} akun peserta otomatis dibuat`
           : "Status berhasil diperbarui & email terkirim",
       accountsCreated,
+      waGatewayConnected: status === "Disetujui" ? waGatewayConnected : undefined,
       data: pendaftaran,
     });
   } catch (err: any) {
@@ -830,6 +862,208 @@ export const updateStatus = async (req: MulterRequest, res: Response) => {
 
     return res.status(500).json({
       message: "Gagal memperbarui status",
+      error: err.message,
+    });
+  }
+};
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Sequentially dispatches acceptance WhatsApp notifications + guide PDF
+ * to approved participants in a registration and persists per-participant status.
+ */
+async function dispatchAcceptedWhatsappNotifications(
+  pendaftaranId: string,
+  options: { onlyUnsent?: boolean } = {},
+): Promise<{
+  sentCount: number;
+  failedCount: number;
+  skippedCount: number;
+  data: any | null;
+}> {
+  const doc = await Pendaftaran.findById(pendaftaranId);
+  if (!doc || doc.status !== "Disetujui") {
+    return { sentCount: 0, failedCount: 0, skippedCount: 0, data: doc };
+  }
+
+  const pdfPath = resolvePanduanPesertaPath();
+  let sentCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+  let hasAttempted = false;
+
+  for (let i = 0; i < doc.peserta.length; i++) {
+    const peserta = doc.peserta[i] as any;
+    if (peserta.statusMagang === "Tidak Magang") {
+      skippedCount += 1;
+      continue;
+    }
+    if (options.onlyUnsent && peserta.waNotifStatus === "sent") {
+      skippedCount += 1;
+      continue;
+    }
+
+    if (hasAttempted) {
+      await sleep(1500);
+    }
+    hasAttempted = true;
+
+    const message = buildDiterimaWhatsappMessage({
+      nama: peserta.nama || "Peserta Magang",
+      email: peserta.email || "-",
+      posisi: peserta.posisi || "-",
+      subPosisi: peserta.subPosisi || "",
+      tanggalMulaiMagang: peserta.tanggalMulaiMagang,
+      tanggalSelesaiMagang: peserta.tanggalSelesaiMagang,
+    });
+
+    const result = await sendWhatsappWithPdf(
+      peserta.wa || "",
+      message,
+      pdfPath,
+    );
+
+    if (result.sent) {
+      peserta.waNotifStatus = "sent";
+      peserta.waNotifError = "";
+      peserta.waNotifSentAt = new Date();
+      sentCount += 1;
+    } else {
+      peserta.waNotifStatus = "failed";
+      peserta.waNotifError =
+        result.reason || "Gagal mengirim notifikasi WhatsApp";
+      peserta.waNotifSentAt = null;
+      failedCount += 1;
+    }
+  }
+
+  doc.markModified("peserta");
+  await doc.save();
+  await doc.populate("peserta.mentor", "name email posisiMentor");
+
+  return { sentCount, failedCount, skippedCount, data: doc };
+}
+
+/* =========================
+   KIRIM ULANG WA PER PENDAFTARAN
+========================= */
+export const resendAcceptedWhatsapp = async (req: Request, res: Response) => {
+  try {
+    if (getWhatsappStatus() !== "connected") {
+      return res.status(400).json({
+        message:
+          "WhatsApp Gateway belum tersambung. Silakan hubungkan WhatsApp terlebih dahulu.",
+      });
+    }
+
+    const doc = await Pendaftaran.findById(req.params.id);
+    if (!doc) {
+      return res.status(404).json({
+        message: "Data pendaftaran tidak ditemukan",
+      });
+    }
+
+    if (doc.status !== "Disetujui") {
+      return res.status(400).json({
+        message:
+          "Notifikasi penerimaan WhatsApp hanya dapat dikirim untuk pendaftaran berstatus Disetujui",
+      });
+    }
+
+    const result = await dispatchAcceptedWhatsappNotifications(
+      String(doc._id),
+      { onlyUnsent: true },
+    );
+
+    if (result.sentCount === 0 && result.failedCount === 0) {
+      return res.json({
+        message:
+          "Semua peserta pada pendaftaran ini sudah menerima notifikasi WhatsApp.",
+        sentCount: 0,
+        failedCount: 0,
+        data: result.data,
+      });
+    }
+
+    const msg =
+      result.failedCount === 0
+        ? `Notifikasi WhatsApp berhasil dikirim ke ${result.sentCount} peserta.`
+        : `Terkirim ke ${result.sentCount} peserta, gagal ke ${result.failedCount} peserta.`;
+
+    return res.json({
+      message: msg,
+      sentCount: result.sentCount,
+      failedCount: result.failedCount,
+      data: result.data,
+    });
+  } catch (err: any) {
+    console.error("❌ RESEND WA ERROR:", err);
+    return res.status(500).json({
+      message: "Gagal mengirim ulang notifikasi WhatsApp",
+      error: err.message,
+    });
+  }
+};
+
+/* =========================
+   KIRIM ULANG SEMUA WA TERTUNDA
+========================= */
+export const resendBulkAcceptedWhatsapp = async (
+  _req: Request,
+  res: Response,
+) => {
+  try {
+    if (getWhatsappStatus() !== "connected") {
+      return res.status(400).json({
+        message:
+          "WhatsApp Gateway belum tersambung. Silakan hubungkan WhatsApp terlebih dahulu.",
+      });
+    }
+
+    const pendingDocs = await Pendaftaran.find({
+      status: "Disetujui",
+      "peserta.waNotifStatus": { $in: ["failed", "pending"] },
+    }).select("_id");
+
+    if (pendingDocs.length === 0) {
+      return res.json({
+        message: "Tidak ada notifikasi WhatsApp yang perlu dikirim ulang.",
+        sentCount: 0,
+        failedCount: 0,
+        processedCount: 0,
+      });
+    }
+
+    let sentCount = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < pendingDocs.length; i++) {
+      if (i > 0) {
+        await sleep(1500);
+      }
+      const resItem = await dispatchAcceptedWhatsappNotifications(
+        String(pendingDocs[i]._id),
+        { onlyUnsent: true },
+      );
+      sentCount += resItem.sentCount;
+      failedCount += resItem.failedCount;
+    }
+
+    return res.json({
+      message:
+        failedCount === 0
+          ? `Berhasil mengirim ulang WhatsApp ke ${sentCount} peserta.`
+          : `Terkirim ke ${sentCount} peserta, ${failedCount} peserta masih gagal.`,
+      sentCount,
+      failedCount,
+      processedCount: pendingDocs.length,
+    });
+  } catch (err: any) {
+    console.error("❌ RESEND BULK WA ERROR:", err);
+    return res.status(500).json({
+      message: "Gagal mengirim ulang notifikasi WhatsApp tertunda",
       error: err.message,
     });
   }

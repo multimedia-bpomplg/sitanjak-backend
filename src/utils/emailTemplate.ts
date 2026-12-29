@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import type { EmailAttachment } from "./sendEmail";
 
-export function getPanduanPesertaAttachments(): EmailAttachment[] {
+export function resolvePanduanPesertaPath(): string | null {
   const candidates = [
     path.resolve(
       process.cwd(),
@@ -21,7 +21,11 @@ export function getPanduanPesertaAttachments(): EmailAttachment[] {
     path.resolve(process.cwd(), "assets", "panduan-peserta-magang.pdf"),
   ];
 
-  const foundPath = candidates.find((p) => fs.existsSync(p));
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+export function getPanduanPesertaAttachments(): EmailAttachment[] {
+  const foundPath = resolvePanduanPesertaPath();
   if (!foundPath) {
     console.warn(
       "⚠️ File panduan-peserta-magang.pdf tidak ditemukan untuk lampiran email.",

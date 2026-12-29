@@ -8,6 +8,8 @@ import {
   getAllPendaftaran,
   cekPendaftaran,
   updateStatus,
+  resendAcceptedWhatsapp,
+  resendBulkAcceptedWhatsapp,
   setMentorPeserta,
   deletePendaftaran,
   updatePendaftaranData,
@@ -33,6 +35,20 @@ router.get(
   authMiddleware,
   roleMiddleware(["admin", "superadmin"]),
   getAllPendaftaran,
+);
+
+router.post(
+  "/resend-whatsapp-bulk",
+  authMiddleware,
+  roleMiddleware(["admin", "superadmin"]),
+  resendBulkAcceptedWhatsapp,
+);
+
+router.post(
+  "/:id/resend-whatsapp",
+  authMiddleware,
+  roleMiddleware(["admin", "superadmin"]),
+  resendAcceptedWhatsapp,
 );
 
 /* UPDATE STATUS - Hanya admin/superadmin */
