@@ -26,7 +26,10 @@ import {
   getJenisInstansiLookup,
   normalizeNameKey,
 } from "../services/instansiService";
-import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import {
+  canMentorGuidePeserta,
+  isMatchingMentorFormasi,
+} from "../utils/formasiMentor";
 import { toIsoDateOnly } from "./formasiController";
 import jwt from "jsonwebtoken";
 
@@ -296,26 +299,6 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
 
     const finalJurusan = requireJurusan ? cleanJurusan : cleanJurusan || "";
 
-    /* VALIDASI MENTOR OPSIONAL */
-    let resolvedMentorId: mongoose.Types.ObjectId | null = null;
-    if (cleanMentorId) {
-      if (!mongoose.Types.ObjectId.isValid(cleanMentorId)) {
-        return res.status(400).json({ message: "Mentor yang dipilih tidak valid" });
-      }
-      const mentorUser = await User.findById(cleanMentorId)
-        .select("posisiMentor status")
-        .lean();
-      if (!mentorUser) {
-        return res.status(404).json({ message: "Akun mentor tidak ditemukan" });
-      }
-      if (!isMatchingMentorFormasi(posisiResult.posisi, mentorUser.posisiMentor)) {
-        return res.status(400).json({
-          message: "Mentor yang dipilih tidak sesuai dengan formasi peserta",
-        });
-      }
-      resolvedMentorId = new mongoose.Types.ObjectId(cleanMentorId);
-    }
-
     const isSiswaGroup =
       matchedJenisCfg?.jenjangDefault === "SMA/SMK" ||
       resolvedAsalJenis.trim().toUpperCase() === "SMK" ||
@@ -331,6 +314,38 @@ export const buatAkunPeserta = async (req: Request, res: Response) => {
         : "";
 
     const kategoriMagang = isPkpaJurusan(finalJurusan) ? "PKPA" : "Reguler";
+
+    /* VALIDASI MENTOR OPSIONAL */
+    let resolvedMentorId: mongoose.Types.ObjectId | null = null;
+    if (cleanMentorId) {
+      if (!mongoose.Types.ObjectId.isValid(cleanMentorId)) {
+        return res.status(400).json({ message: "Mentor yang dipilih tidak valid" });
+      }
+      const mentorUser = await User.findById(cleanMentorId)
+        .select("posisiMentor isMentorPkpa status")
+        .lean();
+      if (!mentorUser) {
+        return res.status(404).json({ message: "Akun mentor tidak ditemukan" });
+      }
+      if (
+        !canMentorGuidePeserta(
+          {
+            posisi: posisiResult.posisi,
+            jurusan: finalJurusan,
+            kategoriMagang,
+          },
+          mentorUser,
+        )
+      ) {
+        return res.status(400).json({
+          message:
+            kategoriMagang === "PKPA"
+              ? "Peserta PKPA hanya dapat dibimbing oleh mentor yang memiliki akses Mentor PKPA"
+              : "Mentor yang dipilih tidak sesuai dengan formasi peserta",
+        });
+      }
+      resolvedMentorId = new mongoose.Types.ObjectId(cleanMentorId);
+    }
     const statusMagang = computeInitialStatusMagang(startIso, endIso);
 
     /* HASH PASSWORD & CREATE USER + PENDAFTARAN */
@@ -745,7 +760,7 @@ export const updatePosisiPeserta = async (req: Request, res: Response) => {
 
     const populated = await Pendaftaran.findById(id).populate(
       "peserta.mentor",
-      "name email posisiMentor",
+      "name email posisiMentor isMentorPkpa",
     );
 
     return res.status(200).json({

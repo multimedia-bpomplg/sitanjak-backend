@@ -35,7 +35,10 @@ import {
   getJenisInstansiLookup,
   normalizeNameKey,
 } from "../services/instansiService";
-import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import {
+  canMentorGuidePeserta,
+  isMatchingMentorFormasi,
+} from "../utils/formasiMentor";
 import {
   collectDuplicatePesertaUserIds,
   findLinkedPesertaUser,
@@ -529,7 +532,7 @@ const computeStatusMagangByDate = (
 export const getAllPendaftaran = async (_req: Request, res: Response) => {
   try {
     const data = await Pendaftaran.find()
-      .populate("peserta.mentor", "name email posisiMentor")
+      .populate("peserta.mentor", "name email posisiMentor isMentorPkpa")
       .sort({ createdAt: -1 });
 
     const todayIso = new Date().toLocaleDateString("en-CA", {
@@ -941,7 +944,7 @@ async function dispatchAcceptedWhatsappNotifications(
 
   doc.markModified("peserta");
   await doc.save();
-  await doc.populate("peserta.mentor", "name email posisiMentor");
+  await doc.populate("peserta.mentor", "name email posisiMentor isMentorPkpa");
 
   return { sentCount, failedCount, skippedCount, data: doc };
 }
@@ -1094,7 +1097,7 @@ export const setMentorPendaftaran = async (req: Request, res: Response) => {
       req.params.id,
       { mentor: mentorId },
       { new: true },
-    ).populate("mentor", "name email posisiMentor");
+    ).populate("mentor", "name email posisiMentor isMentorPkpa");
 
     if (!updated) {
       return res.status(404).json({
@@ -1153,12 +1156,14 @@ export const setMentorPeserta = async (req: Request, res: Response) => {
       });
     }
 
-    if (
-      peserta.posisi &&
-      !isMatchingMentorFormasi(peserta.posisi, mentor.posisiMentor)
-    ) {
+    if (!canMentorGuidePeserta(peserta, mentor)) {
+      const isPkpa =
+        resolveKategoriMagang(peserta.jurusan, (peserta as any).kategoriMagang) ===
+        "PKPA";
       return res.status(400).json({
-        message: `Mentor yang dipilih harus sesuai dengan formasi peserta (${peserta.posisi})`,
+        message: isPkpa
+          ? "Peserta PKPA hanya dapat dibimbing oleh mentor yang memiliki akses Mentor PKPA"
+          : `Mentor yang dipilih harus sesuai dengan formasi peserta (${peserta.posisi})`,
       });
     }
 
@@ -1168,7 +1173,7 @@ export const setMentorPeserta = async (req: Request, res: Response) => {
 
     const populated = await Pendaftaran.findById(req.params.id).populate(
       "peserta.mentor",
-      "name email posisiMentor",
+      "name email posisiMentor isMentorPkpa",
     );
 
     return res.json({
@@ -1338,6 +1343,12 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
       const asalJenisVal = String(
         p?.asal?.jenis ?? existing?.asal?.jenis ?? "Universitas",
       ).trim();
+      const explicitKategori =
+        p?.kategoriMagang === "PKPA" || p?.kategoriMagang === "Reguler"
+          ? (p.kategoriMagang as "PKPA" | "Reguler")
+          : undefined;
+      const resolvedKategoriMagang: "PKPA" | "Reguler" =
+        explicitKategori ?? (isPkpaJurusan(jurusanVal) ? "PKPA" : "Reguler");
 
       syncQueue.push({
         oldEmail,
@@ -1352,7 +1363,7 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
         nim: String(p?.nim ?? existing?.nim ?? "").trim(),
         nisn: String(p?.nisn ?? existing?.nisn ?? "").trim(),
         jurusan: jurusanVal,
-        kategoriMagang: isPkpaJurusan(jurusanVal) ? "PKPA" : "Reguler",
+        kategoriMagang: resolvedKategoriMagang,
         asalJenis: asalJenisVal,
       });
     }
@@ -1414,7 +1425,7 @@ export const updatePendaftaranData = async (req: Request, res: Response) => {
 
     data.markModified("peserta");
     await data.save();
-    await data.populate("peserta.mentor", "name email posisiMentor");
+    await data.populate("peserta.mentor", "name email posisiMentor isMentorPkpa");
 
     res.json({
       message: "Data pendaftaran berhasil diperbarui",
@@ -1607,7 +1618,7 @@ export const recreatePesertaAccounts = async (req: Request, res: Response) => {
 
     data.markModified("peserta");
     await data.save();
-    await data.populate("peserta.mentor", "name email posisiMentor");
+    await data.populate("peserta.mentor", "name email posisiMentor isMentorPkpa");
 
     const successCount = results.filter((r) => r.action !== "failed").length;
     const emailSentCount = results.filter((r) => r.emailSent).length;

@@ -17,7 +17,10 @@ import {
   getWorkdaysInRange,
   parseDateIso,
 } from "../utils/absensiScoring";
-import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import {
+  canMentorGuidePeserta,
+  isMatchingMentorFormasi,
+} from "../utils/formasiMentor";
 import {
   FUNGSI_PENGUJIAN_KEY,
   PENGUJIAN_SUB_BAGIAN,
@@ -402,17 +405,22 @@ export const getPengujianMentors = async (_req: Request, res: Response) => {
     if (!roleMentor) return res.json([]);
 
     const mentors = await User.find({ roles: (roleMentor as any)._id })
-      .select("_id name email status posisiMentor nip wa roles createdAt")
+      .select(
+        "_id name email status posisiMentor isMentorPkpa nip wa roles createdAt",
+      )
       .populate("roles", "name")
       .sort({ createdAt: -1 })
       .lean();
 
     const filtered = (mentors as any[])
-      .filter((m) =>
-        isMatchingMentorFormasi(FUNGSI_PENGUJIAN_KEY, m.posisiMentor),
+      .filter(
+        (m) =>
+          isMatchingMentorFormasi(FUNGSI_PENGUJIAN_KEY, m.posisiMentor) ||
+          Boolean(m.isMentorPkpa),
       )
       .map((u) => ({
         ...u,
+        isMentorPkpa: Boolean(u.isMentorPkpa),
         roles: Array.isArray(u.roles)
           ? u.roles.map((r: any) => r?.name).filter(Boolean)
           : ["mentor"],
@@ -688,9 +696,9 @@ export const updatePengujianPesertaMentor = async (
       });
     }
 
-    if (!isMatchingMentorFormasi(peserta.posisi, mentor.posisiMentor)) {
+    if (!canMentorGuidePeserta(peserta, mentor)) {
       return res.status(400).json({
-        message: `Mentor yang dipilih harus sesuai dengan formasi peserta (${peserta.posisi})`,
+        message: `Mentor yang dipilih tidak memiliki akses untuk membimbing peserta ini (${peserta.posisi})`,
       });
     }
 
@@ -699,7 +707,7 @@ export const updatePengujianPesertaMentor = async (
 
     const populated = await Pendaftaran.findById(req.params.id).populate(
       "peserta.mentor",
-      "name email posisiMentor",
+      "name email posisiMentor isMentorPkpa",
     );
 
     return res.json({

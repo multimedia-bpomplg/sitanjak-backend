@@ -13,6 +13,7 @@ import Absensi from "../models/Absensi";
 import PenilaianAkhir from "../models/PenilaianAkhir";
 import EvaluasiMagang from "../models/EvaluasiMagang";
 import { resolveKategoriMagang } from "../utils/pesertaKategori";
+import { detachMentorFromUnfinishedPkpaPeserta } from "../utils/formasiMentor";
 import { getHolidayConfigSets } from "../services/holidayService";
 import {
   getAbsensiEffectiveDate,
@@ -26,15 +27,29 @@ import {
   parseDateIso,
 } from "../utils/absensiScoring";
 
+const isSuperadminCaller = (req: any): boolean => {
+  const roles = Array.isArray(req?.user?.roles) ? req.user.roles : [];
+  return roles.some(
+    (r: unknown) => String(r || "").trim().toLowerCase() === "superadmin",
+  );
+};
+
 /* ================= BUAT AKUN MENTOR + EMAIL ================= */
 export const buatMentor = async (req: Request, res: Response) => {
   try {
-    const { name, email, password, posisiMentor, nip, wa } = req.body;
+    const { name, email, password, posisiMentor, nip, wa, isMentorPkpa } =
+      req.body;
 
     if (!name || !email || !password || !posisiMentor || !nip || !wa) {
       return res.status(400).json({
         message:
           "Nama, email, NIP, nomor WhatsApp, password, dan posisi mentor wajib diisi",
+      });
+    }
+
+    if (typeof isMentorPkpa === "boolean" && isMentorPkpa && !isSuperadminCaller(req)) {
+      return res.status(403).json({
+        message: "Hanya Superadmin yang dapat menetapkan akses Mentor PKPA",
       });
     }
 
@@ -57,6 +72,7 @@ export const buatMentor = async (req: Request, res: Response) => {
       roles: [mentorRole._id],
       status: "Aktif",
       posisiMentor,
+      isMentorPkpa: isSuperadminCaller(req) ? Boolean(isMentorPkpa) : false,
       nip: String(nip).trim(),
       wa: String(wa).trim(),
     });
@@ -90,12 +106,15 @@ export const getMentor = async (_req: Request, res: Response) => {
     if (!role) return res.json([]);
 
     const data = await User.find({ roles: role._id })
-      .select("name email status unitFormasi posisiMentor nip wa roles")
+      .select(
+        "name email status unitFormasi posisiMentor isMentorPkpa nip wa roles",
+      )
       .populate("roles", "name")
       .lean();
 
     const formatted = data.map((u: any) => ({
       ...u,
+      isMentorPkpa: Boolean(u.isMentorPkpa),
       roles: Array.isArray(u.roles)
         ? u.roles.map((r: any) => r?.name).filter(Boolean)
         : ["mentor"],
@@ -111,7 +130,8 @@ export const getMentor = async (_req: Request, res: Response) => {
 export const updateMentor = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, email, nip, wa, posisiMentor, password } = req.body;
+    const { name, email, nip, wa, posisiMentor, password, isMentorPkpa } =
+      req.body;
 
     if (!name || !email || !posisiMentor || !nip || !wa) {
       return res.status(400).json({
@@ -123,6 +143,18 @@ export const updateMentor = async (req: Request, res: Response) => {
     const mentor = await User.findById(id);
     if (!mentor) {
       return res.status(404).json({ message: "Akun mentor tidak ditemukan" });
+    }
+
+    const wasMentorPkpa = Boolean(mentor.isMentorPkpa);
+    const hasExplicitPkpaUpdate = typeof isMentorPkpa === "boolean";
+    if (
+      hasExplicitPkpaUpdate &&
+      Boolean(isMentorPkpa) !== wasMentorPkpa &&
+      !isSuperadminCaller(req)
+    ) {
+      return res.status(403).json({
+        message: "Hanya Superadmin yang dapat mengubah akses Mentor PKPA",
+      });
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
@@ -144,6 +176,10 @@ export const updateMentor = async (req: Request, res: Response) => {
     mentor.wa = String(wa).trim();
     mentor.posisiMentor = String(posisiMentor).trim();
 
+    if (hasExplicitPkpaUpdate && isSuperadminCaller(req)) {
+      mentor.isMentorPkpa = Boolean(isMentorPkpa);
+    }
+
     if (typeof password === "string" && password.trim().length > 0) {
       if (password.trim().length < 8) {
         return res.status(400).json({
@@ -156,8 +192,19 @@ export const updateMentor = async (req: Request, res: Response) => {
 
     await mentor.save();
 
+    let detachedPkpaCount = 0;
+    if (wasMentorPkpa && !mentor.isMentorPkpa) {
+      detachedPkpaCount = await detachMentorFromUnfinishedPkpaPeserta(
+        mentor._id,
+      );
+    }
+
     return res.json({
-      message: "Akun mentor berhasil diperbarui",
+      message:
+        detachedPkpaCount > 0
+          ? `Akun mentor berhasil diperbarui dan ${detachedPkpaCount} peserta PKPA aktif dilepas dari bimbingan`
+          : "Akun mentor berhasil diperbarui",
+      detachedPkpaCount,
       mentor: {
         _id: mentor._id,
         name: mentor.name,
@@ -165,12 +212,73 @@ export const updateMentor = async (req: Request, res: Response) => {
         nip: mentor.nip,
         wa: mentor.wa,
         posisiMentor: mentor.posisiMentor,
+        isMentorPkpa: Boolean(mentor.isMentorPkpa),
         status: mentor.status,
       },
     });
   } catch (err) {
     console.error("[UPDATE MENTOR]", err);
     return res.status(500).json({ message: "Gagal memperbarui akun mentor" });
+  }
+};
+
+/* ================= TOGGLE AKSES MENTOR PKPA (KHUSUS SUPERADMIN) ================= */
+export const setMentorPkpaAccess = async (req: Request, res: Response) => {
+  try {
+    if (!isSuperadminCaller(req)) {
+      return res.status(403).json({
+        message: "Hanya Superadmin yang dapat mengatur akses Mentor PKPA",
+      });
+    }
+
+    const { isMentorPkpa } = req.body || {};
+    if (typeof isMentorPkpa !== "boolean") {
+      return res.status(400).json({
+        message: "Nilai isMentorPkpa harus berupa boolean",
+      });
+    }
+
+    const mentor = await User.findById(req.params.id).populate("roles", "name");
+    if (!mentor) {
+      return res.status(404).json({ message: "Akun mentor tidak ditemukan" });
+    }
+
+    const roleNames = Array.isArray(mentor.roles)
+      ? mentor.roles.map((r: any) => String(r?.name || "").toLowerCase())
+      : [];
+    if (!roleNames.includes("mentor")) {
+      return res.status(400).json({
+        message: "Akun tersebut tidak memiliki peran Mentor",
+      });
+    }
+
+    const wasPkpa = Boolean(mentor.isMentorPkpa);
+    mentor.isMentorPkpa = isMentorPkpa;
+    await mentor.save();
+
+    let detachedPkpaCount = 0;
+    if (wasPkpa && !isMentorPkpa) {
+      detachedPkpaCount = await detachMentorFromUnfinishedPkpaPeserta(
+        mentor._id,
+      );
+    }
+
+    const message = isMentorPkpa
+      ? `Akses Mentor PKPA (lintas formasi) diaktifkan untuk ${mentor.name}`
+      : detachedPkpaCount > 0
+        ? `Akses Mentor PKPA dinonaktifkan dan ${detachedPkpaCount} peserta PKPA aktif otomatis dilepas`
+        : `Akses Mentor PKPA dinonaktifkan untuk ${mentor.name}`;
+
+    return res.json({
+      message,
+      isMentorPkpa: Boolean(mentor.isMentorPkpa),
+      detachedPkpaCount,
+    });
+  } catch (err) {
+    console.error("[SET MENTOR PKPA ACCESS]", err);
+    return res.status(500).json({
+      message: "Gagal mengubah akses Mentor PKPA",
+    });
   }
 };
 

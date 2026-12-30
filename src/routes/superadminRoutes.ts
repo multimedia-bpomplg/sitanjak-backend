@@ -13,6 +13,7 @@ import { uploadSuratBalasan } from "../middlewares/upload.middleware";
 import {
   getMentor,
   updateMentor,
+  setMentorPkpaAccess,
   nonaktifkanMentor,
   aktifkanMentor,
 } from "../controllers/mentorController";
@@ -139,6 +140,13 @@ router.put(
   authMiddleware,
   roleMiddleware(["admin", "superadmin"]),
   updateMentor,
+);
+
+router.patch(
+  "/mentor/:id/pkpa-access",
+  authMiddleware,
+  roleMiddleware(["superadmin"]),
+  setMentorPkpaAccess,
 );
 
 router.patch(

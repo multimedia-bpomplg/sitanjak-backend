@@ -8,11 +8,16 @@ export function isPkpaJurusan(jurusan?: string | null): boolean {
   if (!jurusan) return false;
   const normalized = jurusan.trim().toLowerCase();
   if (!normalized) return false;
-  return (
+  if (
     normalized === "profesi apoteker / pkpa" ||
     normalized.includes("profesi apoteker") ||
-    normalized.includes("pkpa")
-  );
+    /\bpkpa\b/.test(normalized) ||
+    normalized.includes("pkpa") ||
+    /\bpsppa\b/.test(normalized)
+  ) {
+    return true;
+  }
+  return /\bapoteker\b/.test(normalized) && !normalized.includes("asisten");
 }
 
 export function resolveKategoriMagang(

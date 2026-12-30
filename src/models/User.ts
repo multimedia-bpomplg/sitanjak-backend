@@ -12,6 +12,7 @@ export interface IUser extends Document {
   nisn?: string;
   jenjangPendidikan?: "Mahasiswa" | "SMA/SMK" | "";
   posisiMentor?: string;
+  isMentorPkpa?: boolean;
   unitFormasi?: string;
   nip?: string;
   wa?: string;
@@ -56,6 +57,10 @@ const userSchema: Schema = new Schema(
     posisiMentor: {
       type: String,
       required: false,
+    },
+    isMentorPkpa: {
+      type: Boolean,
+      default: false,
     },
     unitFormasi: {
       type: String,

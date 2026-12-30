@@ -80,6 +80,7 @@ export interface UnitPesertaItem {
     name: string;
     email?: string;
     posisiMentor?: string;
+    isMentorPkpa?: boolean;
   } | null;
   statusMagang: string;
   isTerdaftar: boolean;
@@ -113,7 +114,7 @@ export async function getUnitPesertaContext(
 
   const [pendaftaranList, rolePeserta] = await Promise.all([
     Pendaftaran.find({ status: "Disetujui" })
-      .populate("peserta.mentor", "name email posisiMentor")
+      .populate("peserta.mentor", "name email posisiMentor isMentorPkpa")
       .sort({ createdAt: -1 })
       .lean(),
     options?.includeAcademicFallback
@@ -156,6 +157,7 @@ export async function getUnitPesertaContext(
               posisiMentor: p.mentor.posisiMentor
                 ? String(p.mentor.posisiMentor)
                 : undefined,
+              isMentorPkpa: Boolean(p.mentor.isMentorPkpa),
             }
           : null;
 

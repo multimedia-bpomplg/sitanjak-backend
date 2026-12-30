@@ -6,7 +6,10 @@ import {
 } from "../services/instansiService";
 import User from "../models/User";
 import Pendaftaran from "../models/pendaftaran";
-import { isMatchingMentorFormasi } from "../utils/formasiMentor";
+import {
+  canMentorGuidePeserta,
+  isMatchingMentorFormasi,
+} from "../utils/formasiMentor";
 import { buildPesertaAccountLookup } from "../utils/pesertaAccountLookup";
 import { isPkpaJurusan, resolveKategoriMagang } from "../utils/pesertaKategori";
 import {
@@ -73,7 +76,7 @@ export const getPesertaDisetujui = async (req: any, res: Response) => {
     const [pendaftaranList, rolePeserta] = await Promise.all([
       Pendaftaran.find({ status: "Disetujui" }).populate(
         "peserta.mentor",
-        "name email posisiMentor",
+        "name email posisiMentor isMentorPkpa",
       ),
       Role.findOne({ name: "peserta" }),
     ]);
@@ -238,14 +241,29 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
       asalJenis.trim().toUpperCase() === "SMA";
     const nim = isSiswaGroup ? "" : rawNim;
     const nisn = isSiswaGroup ? rawNisn : "";
-    const kategoriMagang = isPkpaJurusan(jurusan) ? "PKPA" : "Reguler";
+    const explicitKategori =
+      req.body?.kategoriMagang === "PKPA" ||
+      req.body?.kategoriMagang === "Reguler"
+        ? (req.body.kategoriMagang as "PKPA" | "Reguler")
+        : undefined;
+    const kategoriMagang =
+      explicitKategori ?? (isPkpaJurusan(jurusan) ? "PKPA" : "Reguler");
 
     let mentorCleared = false;
-    if (existing.mentor && isPosisiChanged) {
-      const mentorUser = await User.findById(existing.mentor).select("posisiMentor");
+    if (existing.mentor) {
+      const mentorUser = await User.findById(existing.mentor).select(
+        "posisiMentor isMentorPkpa",
+      );
       if (
         !mentorUser ||
-        !isMatchingMentorFormasi(posisiResult.posisi, mentorUser.posisiMentor)
+        !canMentorGuidePeserta(
+          {
+            posisi: posisiResult.posisi,
+            jurusan,
+            kategoriMagang,
+          },
+          mentorUser,
+        )
       ) {
         existing.mentor = undefined;
         mentorCleared = true;
@@ -280,7 +298,7 @@ export const updatePesertaDisetujui = async (req: Request, res: Response) => {
     existing.user = syncedUserId || undefined;
 
     await pendaftaran.save();
-    await pendaftaran.populate("peserta.mentor", "name email posisiMentor");
+    await pendaftaran.populate("peserta.mentor", "name email posisiMentor isMentorPkpa");
 
     const rolePeserta = await Role.findOne({ name: "peserta" });
     const accountLookup = await buildPesertaAccountLookup(

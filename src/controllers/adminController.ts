@@ -13,7 +13,10 @@ import SertifikatMagang from "../models/SertifikatMagang";
 import { sendEmail } from "../utils/sendEmail";
 import { adminEmailTemplate } from "../utils/adminEmailTemplate";
 import Formasi from "../models/Formasi";
-import { normalizeFormasiKey } from "../utils/formasiMentor";
+import {
+  detachMentorFromUnfinishedPkpaPeserta,
+  normalizeFormasiKey,
+} from "../utils/formasiMentor";
 import {
   FUNGSI_PENGUJIAN_KEY,
   isExcludedAdminUnitFormasi,
@@ -180,7 +183,7 @@ async function listAccountsByRole(
       roles: { $in: roleDocs.map((r) => r._id) },
     })
       .select(
-        "name email status isSuperAccess unitFormasi posisiMentor nip wa roles createdAt",
+        "name email status isSuperAccess unitFormasi posisiMentor isMentorPkpa nip wa roles createdAt",
       )
       .populate("roles", "name")
       .sort({ createdAt: -1 })
@@ -370,7 +373,9 @@ export const getSuperadmin = async (_req: Request, res: Response) => {
     const list = await User.find({
       roles: roleSuperadmin._id,
     })
-      .select("name email status unitFormasi posisiMentor nip wa roles createdAt")
+      .select(
+        "name email status unitFormasi posisiMentor isMentorPkpa nip wa roles createdAt",
+      )
       .populate("roles", "name")
       .sort({ createdAt: -1 })
       .lean();
@@ -471,6 +476,9 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
       targetUser.unitFormasi = unitCheck.unitFormasi;
     }
 
+    const wasMentorPkpa = Boolean(targetUser.isMentorPkpa);
+    let shouldDetachPkpa = false;
+
     // Validasi atribut mentor jika peran mentor diaktifkan
     if (selectedRoles.includes("mentor")) {
       const posisiMentor = String(
@@ -489,6 +497,15 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
       targetUser.posisiMentor = posisiMentor;
       targetUser.nip = nip;
       targetUser.wa = wa;
+      if (typeof req.body?.isMentorPkpa === "boolean") {
+        targetUser.isMentorPkpa = req.body.isMentorPkpa;
+        if (wasMentorPkpa && !req.body.isMentorPkpa) {
+          shouldDetachPkpa = true;
+        }
+      }
+    } else if (wasMentorPkpa) {
+      targetUser.isMentorPkpa = false;
+      shouldDetachPkpa = true;
     }
 
     const internalRoleDocs = await Promise.all(
@@ -522,6 +539,10 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
     ];
 
     await targetUser.save();
+
+    if (shouldDetachPkpa) {
+      await detachMentorFromUnfinishedPkpaPeserta(targetUser._id);
+    }
 
     const updatedRoles = Array.from(
       new Set([...existingNonInternalNames, ...selectedRoles]),
@@ -563,6 +584,7 @@ export const updateUserInternalRoles = async (req: any, res: Response) => {
         status: targetUser.status,
         unitFormasi: targetUser.unitFormasi || "",
         posisiMentor: targetUser.posisiMentor || "",
+        isMentorPkpa: Boolean(targetUser.isMentorPkpa),
         nip: targetUser.nip || "",
         wa: targetUser.wa || "",
       },
@@ -736,7 +758,7 @@ export const getAdminDashboardSummary = async (req: any, res: Response) => {
       feedbackBelumDirespon,
     ] = await Promise.all([
       Pendaftaran.find()
-        .populate("peserta.mentor", "name email posisiMentor")
+        .populate("peserta.mentor", "name email posisiMentor isMentorPkpa")
         .sort({ createdAt: -1 })
         .lean(),
       rolePeserta
