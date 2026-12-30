@@ -6,10 +6,26 @@ import {
   gantiPasswordPeserta,
   lengkapiProfilPeserta,
 } from "../controllers/pesertaController";
+import {
+  confirmPesertaNotice,
+  getPesertaPendingNotices,
+} from "../controllers/pesertaNoticeController";
 
 const router = Router();
 
 router.get("/me", authMiddleware, roleMiddleware(["peserta"]), getPesertaMe);
+router.get(
+  "/notices/pending",
+  authMiddleware,
+  roleMiddleware(["peserta"]),
+  getPesertaPendingNotices,
+);
+router.post(
+  "/notices/:id/confirm",
+  authMiddleware,
+  roleMiddleware(["peserta"]),
+  confirmPesertaNotice,
+);
 router.put(
   "/lengkapi-profil",
   authMiddleware,

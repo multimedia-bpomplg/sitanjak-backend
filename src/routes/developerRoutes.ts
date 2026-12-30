@@ -9,6 +9,11 @@ import {
   resetLegacyDevAbsensiToUnlock,
   setDeveloperAbsensiIzin,
 } from "../controllers/developerAbsensiController";
+import {
+  createDeveloperNotices,
+  deleteDeveloperNotice,
+  getDeveloperNotices,
+} from "../controllers/pesertaNoticeController";
 import { developerGuard } from "../middlewares/developer.guard";
 import {
   globalIpLimiter,
@@ -40,5 +45,10 @@ router.post(
   resetLegacyDevAbsensiToUnlock,
 );
 router.get("/audit-izin", developerGuard, getDeveloperIzinAuditLog);
+
+// Informasi / Peringatan Developer ke Peserta Magang
+router.get("/notices", developerGuard, getDeveloperNotices);
+router.post("/notices", developerGuard, createDeveloperNotices);
+router.delete("/notices/:id", developerGuard, deleteDeveloperNotice);
 
 export default router;
